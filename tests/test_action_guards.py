@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import tomllib
 from pathlib import Path
 
 import livingproof_results
+import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_SH = ROOT / "run.sh"
@@ -18,16 +19,29 @@ ACTION = ROOT / "action.yml"
 README = ROOT / "README.md"
 VERIFY_WORKFLOW = ROOT / ".github" / "workflows" / "verify.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+MANUAL_WORKFLOW = ROOT / ".github" / "workflows" / "manual.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 
 # Same surfaces verify-action refuses. contents: write on the release job is
 # the semantic-release workflow and is not in this list.
+_PAGES_WRITE = re.compile(r"pages:\s*write")
+_STEP_SUMMARY = re.compile(r"GITHUB_STEP_SUMMARY")
+# Permission keys whose write grant is reporting. contents: write on the release
+# job is intentionally absent. statuses is included with the keys REPORTING names.
+_REPORTING_WRITE_KEYS = frozenset({"pull-requests", "issues", "checks", "pages", "statuses"})
+# The manual deploy's permissions, and the one stale-deploy summary line.
+_DEPLOY_DOCS_PERMISSIONS = {
+    "contents": "read",
+    "pages": "write",
+    "id-token": "write",
+}
+_STALE_DEPLOY_SUMMARY = 'with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:'
 REPORTING = (
     re.compile(r"pull-requests:\s*write"),
     re.compile(r"checks:\s*write"),
-    re.compile(r"pages:\s*write"),
+    _PAGES_WRITE,
     re.compile(r"issues:\s*write"),
-    re.compile(r"GITHUB_STEP_SUMMARY"),
+    _STEP_SUMMARY,
     re.compile(r"createComment"),
     re.compile(r"createReviewComment"),
     re.compile(r"actions/github-script"),
@@ -41,9 +55,8 @@ REPORTING = (
     re.compile(r"github\.rest\.checks"),
 )
 
-# Stripped run.sh lines. Assemble's --output is the fresh directory. The only
-# extra commands refuse a non-empty publish folder, copy into an empty one,
-# add .nojekyll, and make the tree readable.
+# Stripped run.sh lines. Assemble's --output is the caller's publish folder.
+# The only extra commands refuse an empty output, a symlink, and a file.
 RUN_SH_LINES = [
     "set -euo pipefail",
     'mode="${1:?usage: run.sh pull|assemble}"',
@@ -62,25 +75,19 @@ RUN_SH_LINES = [
     'livingproof "${args[@]}"',
     ";;",
     "assemble)",
-    'if [[ -e "$INPUT_OUTPUT" || -L "$INPUT_OUTPUT" ]]; then',
-    'if [[ -L "$INPUT_OUTPUT" || ! -d "$INPUT_OUTPUT" ]]; then',
-    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    'if [[ -z "${INPUT_OUTPUT}" ]]; then',
+    "printf 'output is empty\\n' >&2",
     "exit 1",
     "fi",
-    "shopt -s nullglob dotglob",
-    'entries=("$INPUT_OUTPUT"/*)',
-    "shopt -u nullglob dotglob",
-    "if (( ${#entries[@]} > 0 )); then",
-    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    'if [[ -L "$INPUT_OUTPUT" ]]; then',
+    "printf 'output %s is a symlink\\n' \"$INPUT_OUTPUT\" >&2",
     "exit 1",
     "fi",
+    'if [[ -e "$INPUT_OUTPUT" && ! -d "$INPUT_OUTPUT" ]]; then',
+    "printf 'output %s is a file\\n' \"$INPUT_OUTPUT\" >&2",
+    "exit 1",
     "fi",
-    'assemble_dir="$(mktemp -d "$tmp/livingproof-assemble.XXXXXX")"',
-    'livingproof report assemble --results-dir "$results_dir" --output "$assemble_dir"',
-    'mkdir -p -- "$INPUT_OUTPUT"',
-    'cp -R -- "$assemble_dir"/. "$INPUT_OUTPUT"/',
-    ': > "$INPUT_OUTPUT/.nojekyll"',
-    'chmod -R u=rwX,go=rX -- "$INPUT_OUTPUT"',
+    'livingproof report assemble --results-dir "$results_dir" --output "$INPUT_OUTPUT"',
     ";;",
     "*)",
     "printf 'usage: run.sh pull|assemble\\n' >&2",
@@ -95,9 +102,11 @@ ALLOWED_RUNS = {
 }
 _FLOORED = (
     "livingproof",
+    "livingproof-results",
     "livingproof-results-github-actions",
     "livingproof-reporter",
 )
+_ROBOT_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 _REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -213,10 +222,6 @@ def _run(mode: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProce
     )
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
 def _tree_fingerprint(path: Path) -> str:
     """Hash the listing and file bytes under path. Directory bytes are the names."""
     rows: list[str] = []
@@ -283,24 +288,445 @@ def test_action_never_calls_the_verifier():
     assert hits == []
 
 
+def _reporting_hits(text: str) -> list[str]:
+    return [pattern.pattern for pattern in REPORTING if pattern.search(text)]
+
+
+def _yaml_document(text: str) -> dict:
+    """Parse a workflow or action document.
+
+    PyYAML 1.1 loads a bare ``on:`` key as ``True``. Callers look up ``jobs`` and
+    ``permissions`` by those string keys, and they do not read triggers with ``["on"]``.
+    """
+    loaded = yaml.safe_load(text)
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        raise TypeError("YAML document is not a mapping")
+    return loaded
+
+
+def _permissions_entries(text: str) -> list[tuple[str, object]]:
+    """Top-level permissions, then each job's permissions, from the parsed document."""
+    document = _yaml_document(text)
+    entries: list[tuple[str, object]] = []
+    if "permissions" in document:
+        entries.append(("workflow", document["permissions"]))
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return entries
+    for name, job in jobs.items():
+        if isinstance(job, dict) and "permissions" in job:
+            entries.append((str(name), job["permissions"]))
+    return entries
+
+
+def _job_permissions(job: str) -> object:
+    """YAML-load the single permissions value in one job body."""
+    found = [
+        body["permissions"]
+        for body in _yaml_document(job).values()
+        if isinstance(body, dict) and "permissions" in body
+    ]
+    if len(found) != 1:
+        raise AssertionError(f"expected one permissions block, found {found!r}")
+    return found[0]
+
+
+def _is_release_deploy_docs(path: Path, name: str) -> bool:
+    """The one job that may publish the manual: release.yml's deploy-docs."""
+    return path == RELEASE_WORKFLOW and name == "deploy-docs"
+
+
+def _pages_and_id_token_allowed(path: Path, name: str) -> bool:
+    """pages: write and id-token: write are that one job's grants, not the name."""
+    return _is_release_deploy_docs(path, name)
+
+
+def _reporting_writes(
+    value: object, *, allow_pages: bool = False, allow_id_token: bool = False
+) -> list[str]:
+    """Reporting writes, id-token: write, and write-all on one permissions value.
+
+    ``pages: write`` and ``id-token: write`` are allowed only for release.yml's
+    deploy-docs job. The exact mapping check rejects any other change there.
+    """
+    if value == "write-all":
+        return ["write-all"]
+    if not isinstance(value, dict):
+        return []
+    problems: list[str] = []
+    for key, item in value.items():
+        if item != "write":
+            continue
+        if key == "pages" and allow_pages:
+            continue
+        if key == "id-token" and allow_id_token:
+            continue
+        if key in _REPORTING_WRITE_KEYS or key == "id-token":
+            problems.append(f"{key}: write")
+    return problems
+
+
+def _permission_problems(text: str, path: Path) -> list[str]:
+    """Reporting writes in the parsed top-level and job permissions.
+
+    Top-level permissions are refused in every file, including release.yml.
+    Only ``.github/workflows/release.yml`` job ``deploy-docs`` may grant
+    ``pages: write`` and ``id-token: write``, and only as the exact mapping.
+    ``write-all`` is refused as a string or as the whole permissions value.
+    """
+    problems: list[str] = []
+    for name, value in _permissions_entries(text):
+        if name == "workflow":
+            problems.extend(_reporting_writes(value))
+            continue
+        if _is_release_deploy_docs(path, name) and value != _DEPLOY_DOCS_PERMISSIONS:
+            problems.append("deploy-docs permissions are not the manual deploy mapping")
+        allowed = _pages_and_id_token_allowed(path, name)
+        problems.extend(_reporting_writes(value, allow_pages=allowed, allow_id_token=allowed))
+    return problems
+
+
+def _reporting_text(path: Path, text: str) -> str:
+    """Drop release.yml deploy-docs's known summary line and literal pages line.
+
+    The same lines in any other file, including a job named deploy-docs, stay
+    visible to the reporting scan.
+    """
+    if path == RELEASE_WORKFLOW and re.search(r"(?m)^  deploy-docs:\s*$", text):
+        return _without_deploy_docs_allowance(text)
+    return text
+
+
+def _without_deploy_docs_allowance(text: str) -> str:
+    """Drop the known summary line and the literal ``pages: write`` permission line.
+
+    Any other ``GITHUB_STEP_SUMMARY`` line stays visible. Other permission
+    spellings stay in the text scan; the YAML mapping check reads them.
+    """
+    job = _job(text, "deploy-docs")
+    kept = [
+        line
+        for line in job.splitlines(keepends=True)
+        if line.strip() not in {_STALE_DEPLOY_SUMMARY, "pages: write"}
+    ]
+    return text.replace(job, "".join(kept), 1)
+
+
 def test_action_and_workflows_do_not_report():
     surfaces = [ACTION, RUN_SH, *_workflows()]
     hits = []
     for path in surfaces:
         text = path.read_text(encoding="utf-8")
-        # deploy-docs publishes the repository manual. Its pages: write permission
-        # and stale-deploy step summary come from main, not from this action.
-        if path == RELEASE_WORKFLOW:
-            text = text.replace(_job(text, "deploy-docs"), "", 1)
-        for pattern in REPORTING:
-            if pattern.search(text):
-                hits.append(f"{path.relative_to(ROOT)} matches {pattern.pattern}")
+        # Permissions are YAML, including quotes and comments. deploy-docs is
+        # the one block allowed to grant pages: write, and only as the exact
+        # mapping checked below. The text scan still sees reporting steps.
+        if path.suffix == ".yml":
+            assert _permission_problems(text, path) == [], path
+        text = _reporting_text(path, text)
+        for pattern in _reporting_hits(text):
+            hits.append(f"{path.relative_to(ROOT)} matches {pattern}")
     assert hits == []
     exercise = _job(VERIFY_WORKFLOW.read_text(encoding="utf-8"), "exercise")
     assert "pull-requests: write" not in exercise
     assert "contents: read" in exercise
     assert "actions: read" in exercise
     assert "write" not in exercise
+
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    job = _job(release, "deploy-docs")
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    summary_lines = [line.strip() for line in job.splitlines() if "GITHUB_STEP_SUMMARY" in line]
+    assert summary_lines == [_STALE_DEPLOY_SUMMARY]
+    assert _reporting_hits(_reporting_text(RELEASE_WORKFLOW, release)) == []
+    for permission in ("pull-requests: write", "checks: write", "issues: write"):
+        mutated_job = job.replace(
+            "      pages: write\n",
+            f"      pages: write\n      {permission}\n",
+            1,
+        )
+        mutated = release.replace(job, mutated_job, 1)
+        found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
+        assert permission.split(":", 1)[0] in " ".join(found), (permission, found)
+    for snippet, token in (
+        ("      - uses: actions/github-script@000\n", "github-script"),
+        ("      - uses: dorny/test-reporter@000\n", "test-reporter"),
+    ):
+        mutated_job = job.replace("    steps:\n", f"    steps:\n{snippet}", 1)
+        mutated = release.replace(job, mutated_job, 1)
+        found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
+        assert any(token in hit for hit in found), (token, found)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(
+            "      id-token: write\n",
+            "      id-token: write\n      contents: write # needed\n",
+            id="contents-write-comment",
+        ),
+        pytest.param(
+            "      id-token: write\n",
+            "      id-token: write\n      actions: write  # cache\n",
+            id="actions-write-comment",
+        ),
+        pytest.param(
+            "      contents: read\n",
+            "      contents: 'write'\n",
+            id="contents-quoted-write",
+        ),
+        pytest.param(
+            "      id-token: write\n",
+            '      id-token: write\n      deployments: "write"\n',
+            id="deployments-double-quoted-write",
+        ),
+    ],
+)
+def test_deploy_docs_permissions_reject_yaml_spellings(old: str, new: str):
+    """Comments and quotes are permissions, which the old line regex ignored."""
+    job = _job(RELEASE_WORKFLOW.read_text(encoding="utf-8"), "deploy-docs")
+    assert old in job
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    assert _job_permissions(job.replace(old, new, 1)) != _DEPLOY_DOCS_PERMISSIONS
+
+
+def test_deploy_docs_rejects_an_added_step_summary():
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    job = _job(release, "deploy-docs")
+    summary_lines = [line.strip() for line in job.splitlines() if "GITHUB_STEP_SUMMARY" in line]
+    assert summary_lines == [_STALE_DEPLOY_SUMMARY]
+    mutated_job = job.replace(
+        "    steps:\n",
+        '    steps:\n      - run: echo hi >> "$GITHUB_STEP_SUMMARY"\n',
+        1,
+    )
+    mutated = release.replace(job, mutated_job, 1)
+    found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
+    assert _STEP_SUMMARY.pattern in found, found
+
+
+def _with_write_all(where: str) -> str:
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    if where == "workflow-top":
+        text = release.replace(
+            "permissions:\n  contents: read\njobs:\n",
+            "permissions: write-all\njobs:\n",
+            1,
+        )
+        assert text != release
+        return text
+    if where == "build-manual":
+        manual = _job(release, "build-manual")
+        manual_write_all = manual.replace(
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions: write-all\n    outputs:\n",
+            1,
+        )
+        assert manual_write_all != manual
+        return release.replace(manual, manual_write_all, 1)
+    verify = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    quoted = verify.replace(
+        "  exercise:\n    permissions:\n      contents: read\n      actions: read\n",
+        "  exercise:\n    permissions: 'write-all'\n",
+        1,
+    )
+    assert quoted != verify
+    return quoted
+
+
+@pytest.mark.parametrize("where", ["workflow-top", "build-manual", "exercise-quoted"])
+def test_write_all_is_refused(where: str):
+    path = VERIFY_WORKFLOW if where == "exercise-quoted" else RELEASE_WORKFLOW
+    assert "write-all" in _permission_problems(_with_write_all(where), path)
+
+
+def _release_job(name: str) -> str:
+    return _job(RELEASE_WORKFLOW.read_text(encoding="utf-8"), name)
+
+
+@pytest.mark.parametrize(
+    ("label", "source", "old", "new", "grant"),
+    [
+        pytest.param(
+            "single-quoted",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      pull-requests: 'write'\n    outputs:\n",
+            "pull-requests: write",
+            id="pull-requests-single-quoted",
+        ),
+        pytest.param(
+            "double-quoted",
+            "release",
+            "    permissions:\n      contents: write\n",
+            '    permissions:\n      contents: write\n      pull-requests: "write"\n',
+            "pull-requests: write",
+            id="pull-requests-double-quoted",
+        ),
+        pytest.param(
+            "comment",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      issues: write # x\n    outputs:\n",
+            "issues: write",
+            id="issues-write-comment",
+        ),
+        pytest.param(
+            "workflow-top",
+            "workflow",
+            "permissions:\n  contents: read\njobs:\n",
+            'permissions:\n  contents: read\n  checks: "write"\njobs:\n',
+            "checks: write",
+            id="top-level-quoted-checks",
+        ),
+        pytest.param(
+            "statuses",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      statuses: 'write'\n    outputs:\n",
+            "statuses: write",
+            id="statuses-quoted-write",
+        ),
+    ],
+)
+def test_yaml_permissions_refuse_quoted_and_commented_writes(
+    label: str, source: str, old: str, new: str, grant: str
+):
+    """The old ``key: write`` line regex does not see quotes or a trailing comment."""
+    del label
+    if source == "workflow":
+        text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        assert old in text
+        mutated = text.replace(old, new, 1)
+    else:
+        release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        job = _job(release, source)
+        assert old in job
+        mutated = release.replace(job, job.replace(old, new, 1), 1)
+    assert grant in _permission_problems(mutated, RELEASE_WORKFLOW)
+
+
+_PERMISSION_KEYS = {
+    "plain": "permissions:",
+    "double-quoted": '"permissions":',
+    "single-quoted": "'permissions':",
+    "spaced-colon": "permissions :",
+}
+
+
+def _verify_with_permissions_key(spelling: str, scope: str, grant: str) -> str:
+    key = _PERMISSION_KEYS[spelling]
+    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    if grant == "write-all":
+        top = f"{key} write-all\n"
+        job = f"    {key} write-all\n"
+    else:
+        top = f"{key}\n  pull-requests: write\n"
+        job = f"    {key}\n      pull-requests: write\n"
+    if scope == "workflow-top":
+        old = "permissions:\n  contents: read\n"
+        assert old in text
+        return text.replace(old, top, 1)
+    old = "  verify:\n    runs-on: ubuntu-24.04\n"
+    assert old in text
+    return text.replace(old, "  verify:\n" + job + "    runs-on: ubuntu-24.04\n", 1)
+
+
+@pytest.mark.parametrize("spelling", ["plain", "double-quoted", "single-quoted", "spaced-colon"])
+@pytest.mark.parametrize("scope", ["workflow-top", "verify-job"])
+@pytest.mark.parametrize("grant", ["write-all", "pull-requests"])
+def test_permissions_key_spellings_are_refused(spelling: str, scope: str, grant: str):
+    text = _verify_with_permissions_key(spelling, scope, grant)
+    document = _yaml_document(text)
+    if scope == "workflow-top":
+        value = document["permissions"]
+    else:
+        value = document["jobs"]["verify"]["permissions"]
+    if grant == "write-all":
+        assert value == "write-all"
+        assert "write-all" in _permission_problems(text, VERIFY_WORKFLOW)
+    else:
+        assert value["pull-requests"] == "write"
+        assert "pull-requests: write" in _permission_problems(text, VERIFY_WORKFLOW)
+
+
+def test_bare_on_does_not_hide_jobs_or_permissions():
+    document = _yaml_document(VERIFY_WORKFLOW.read_text(encoding="utf-8"))
+    assert True in document
+    assert "on" not in document
+    assert isinstance(document[True], dict)
+    assert document["permissions"] == {"contents": "read"}
+    assert "verify" in document["jobs"]
+    assert _permission_problems(VERIFY_WORKFLOW.read_text(encoding="utf-8"), VERIFY_WORKFLOW) == []
+
+
+def _with_scoped_grant(where: str, grant_line: str) -> tuple[str, Path]:
+    if where == "verify-job":
+        text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+        if not text.endswith("\n"):
+            text += "\n"
+        text += f"  deploy-docs:\n    runs-on: ubuntu-24.04\n    permissions:\n      {grant_line}\n"
+        return text, VERIFY_WORKFLOW
+    if where == "manual-job":
+        text = MANUAL_WORKFLOW.read_text(encoding="utf-8")
+        text = text.replace("  manual:\n", "  deploy-docs:\n", 1)
+        old = "    permissions:\n      contents: read\n"
+        assert old in text
+        text = text.replace(old, f"    permissions:\n      contents: read\n      {grant_line}\n", 1)
+        return text, MANUAL_WORKFLOW
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    old = "    permissions:\n      contents: read\n    outputs:\n"
+    assert old in release
+    text = release.replace(
+        old, f"    permissions:\n      contents: read\n      {grant_line}\n    outputs:\n", 1
+    )
+    return text, RELEASE_WORKFLOW
+
+
+@pytest.mark.parametrize(
+    ("where", "grant_line", "grant"),
+    [
+        ("verify-job", "pages: 'write'", "pages: write"),
+        ("manual-job", 'pages: "write"', "pages: write"),
+        ("build-manual", "pages: 'write'", "pages: write"),
+        ("verify-job", "id-token: 'write'", "id-token: write"),
+        ("manual-job", 'id-token: "write"', "id-token: write"),
+        ("build-manual", "id-token: 'write'", "id-token: write"),
+    ],
+)
+def test_pages_and_id_token_writes_stay_on_release_deploy_docs(
+    where: str, grant_line: str, grant: str
+):
+    text, path = _with_scoped_grant(where, grant_line)
+    assert grant in _permission_problems(text, path)
+
+
+def test_step_summary_outside_release_deploy_docs_is_refused():
+    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    if not text.endswith("\n"):
+        text += "\n"
+    text += (
+        "  deploy-docs:\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    steps:\n"
+        "      - run: |\n"
+        f"          {_STALE_DEPLOY_SUMMARY}\n"
+    )
+    scanned = _reporting_text(VERIFY_WORKFLOW, text)
+    assert _STEP_SUMMARY.pattern in _reporting_hits(scanned)
+
+
+def test_deploy_docs_exact_mapping_rejects_contents_write():
+    job = _release_job("deploy-docs")
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    mutated = job.replace(
+        "      id-token: write\n",
+        "      id-token: write\n      contents: write\n",
+        1,
+    )
+    assert _job_permissions(mutated) != _DEPLOY_DOCS_PERMISSIONS
 
 
 def _dependency_specs(text: str) -> dict[str, list[str]]:
@@ -369,44 +795,47 @@ def test_run_sh_forwards_load_and_optional_flags(tmp_path):
     ]
 
 
-def test_assemble_always_targets_a_fresh_empty_directory(tmp_path):
+def test_assemble_targets_the_caller_output(tmp_path):
     bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
-    publish = tmp_path / "publish"
-    env["INPUT_OUTPUT"] = str(publish)
     results = tmp_path / "livingproof-report-results"
     results.mkdir()
-    outputs: list[Path] = []
-    publishes: list[Path] = []
-    for index in range(2):
-        publish = tmp_path / f"publish-{index}"
-        env["INPUT_OUTPUT"] = str(publish)
-        completed = _run("assemble", env, tmp_path)
-        assert completed.returncode == 0, completed.stderr
-        invocation = _invocations(capture)[-1]
-        assert invocation[:4] == [
+    publish = tmp_path / "publish"
+    env["INPUT_OUTPUT"] = str(publish)
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
             "report",
             "assemble",
             "--results-dir",
             str(results),
+            "--output",
+            str(publish),
         ]
-        assert invocation[4] == "--output"
-        output = Path(invocation[5])
-        assert output != publish
-        assert output.is_dir()
-        assert list(output.iterdir()) == []
-        assert output.name.startswith("livingproof-assemble.")
-        assert not (output / ".nojekyll").exists()
-        outputs.append(output)
-        publishes.append(publish)
-    assert outputs[0] != outputs[1]
-    assert {(path / ".nojekyll").read_bytes() for path in publishes} == {b""}
-    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
-        (path / ".nojekyll").resolve() for path in publishes
-    }
+    ]
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
 
 
-def test_golden_assemble_twice_succeeds(tmp_path):
+def _assert_robot_object(robot: object) -> None:
+    """provenance.robot is an object with a required name, not a string."""
+    assert isinstance(robot, dict)
+    assert _ROBOT_NAME.fullmatch(robot["name"])
+    if "distribution" in robot:
+        assert isinstance(robot["distribution"], str) and robot["distribution"]
+
+
+def test_golden_provenance_robot_is_an_object(tmp_path):
+    dest = tmp_path / "golden"
+    livingproof_results.copy_golden(dest)
+    run_files = sorted((dest / "runs").glob("*/run.json"))
+    assert run_files
+    for run_file in run_files:
+        document = json.loads(run_file.read_text(encoding="utf-8"))
+        _assert_robot_object(document["provenance"]["robot"])
+
+
+def test_assemble_writes_the_golden_report_into_empty_and_missing_outputs(tmp_path):
     env = _base_env(tmp_path)
     livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
     empty = tmp_path / "empty-publish"
@@ -426,24 +855,33 @@ def test_golden_assemble_twice_succeeds(tmp_path):
         assert (publish / ".nojekyll").read_bytes() == b""
         index = json.loads((publish / "index.json").read_text(encoding="utf-8"))
         assert run_id in [entry["id"] for entry in index["runs"]]
-        assert _mode(publish) == 0o755
-        assert _mode(publish / "runs") == 0o755
-        assert _mode(publish / "index.json") == 0o644
-        assert _mode(publish / "index.html") == 0o644
-        assert _mode(publish / ".nojekyll") == 0o644
-    assemble_dirs = sorted(tmp_path.glob("livingproof-assemble.*"))
-    assert len(assemble_dirs) == 2
-    for directory in assemble_dirs:
-        assert directory.resolve() not in {path.resolve() for path in publishes}
-        assert (directory / "index.html").is_file()
-        assert (directory / "runs" / run_id / "run.json").is_file()
-        assert not (directory / ".nojekyll").exists()
-    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
-        (path / ".nojekyll").resolve() for path in publishes
-    }
+        assert os.access(publish / "index.html", os.R_OK)
+        assert os.access(publish / "index.json", os.R_OK)
+        assert os.access(publish / ".nojekyll", os.R_OK)
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
 
 
-def test_assemble_refuses_a_non_empty_output(tmp_path):
+def test_assemble_accepts_nojekyll_only_and_a_previous_assemble(tmp_path):
+    env = _base_env(tmp_path)
+    livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
+    publish = tmp_path / "publish"
+    publish.mkdir()
+    (publish / ".nojekyll").write_bytes(b"")
+    env["INPUT_OUTPUT"] = str(publish)
+    first = _run("assemble", env, tmp_path)
+    assert first.returncode == 0, first.stderr + first.stdout
+    run_id = livingproof_results.GOLDEN_RUN_ID
+    assert (publish / "index.html").is_file()
+    assert (publish / "runs" / run_id / "run.json").is_file()
+    assert (publish / ".nojekyll").read_bytes() == b""
+    second = _run("assemble", env, tmp_path)
+    assert second.returncode == 0, second.stderr + second.stdout
+    assert (publish / ".nojekyll").read_bytes() == b""
+    assert (publish / "runs" / run_id / "run.json").is_file()
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
+
+
+def test_assemble_refuses_a_stray_file_and_leaves_output_unchanged(tmp_path):
     env = _base_env(tmp_path)
     publish = tmp_path / "publish"
     stale = publish / "runs" / "stale-run"
@@ -455,16 +893,67 @@ def test_assemble_refuses_a_non_empty_output(tmp_path):
     env["INPUT_OUTPUT"] = str(publish)
     completed = _run("assemble", env, tmp_path)
     assert completed.returncode != 0
-    assert f"output {publish} exists and is not empty" in completed.stderr
     assert _tree_fingerprint(publish) == before
     assert (publish / "old.txt").read_text(encoding="utf-8") == "leave me\n"
     assert (stale / "run.json").read_text(encoding="utf-8") == '{"id": "stale"}\n'
     assert not (publish / "index.html").exists()
     assert not (publish / ".nojekyll").exists()
     assert list(tmp_path.glob("livingproof-assemble.*")) == []
+    leftovers = [
+        path.name
+        for path in tmp_path.iterdir()
+        if ".assemble-" in path.name or ".replaced-" in path.name
+    ]
+    assert leftovers == []
 
 
-def test_publish_files_are_readable_under_a_private_umask(tmp_path):
+def test_assemble_refuses_an_empty_output_before_running(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_OUTPUT"] = ""
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert "output is empty" in completed.stderr
+    assert "exists and is not empty" not in completed.stderr
+    assert not capture.exists()
+
+
+def test_assemble_refuses_a_file_output(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    target = tmp_path / "out"
+    target.write_text("keep\n", encoding="utf-8")
+    env["INPUT_OUTPUT"] = str(target)
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert f"output {target} is a file" in completed.stderr
+    assert "exists and is not empty" not in completed.stderr
+    assert "is a symlink" not in completed.stderr
+    assert target.read_text(encoding="utf-8") == "keep\n"
+    assert not capture.exists()
+
+
+def test_assemble_refuses_a_symlink_output(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(empty, target_is_directory=True)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing")
+    for link in (linked, dangling):
+        env["INPUT_OUTPUT"] = str(link)
+        completed = _run("assemble", env, tmp_path)
+        assert completed.returncode != 0, link
+        assert f"output {link} is a symlink" in completed.stderr
+        assert "exists and is not empty" not in completed.stderr
+        assert "is a file" not in completed.stderr
+    assert list(empty.iterdir()) == []
+    assert not capture.exists()
+
+
+def test_owner_can_read_the_report_under_a_private_umask(tmp_path):
     env = _base_env(tmp_path)
     publish = tmp_path / "publish"
     env["INPUT_OUTPUT"] = str(publish)
@@ -475,23 +964,37 @@ def test_publish_files_are_readable_under_a_private_umask(tmp_path):
     finally:
         os.umask(previous)
     assert completed.returncode == 0, completed.stderr + completed.stdout
-    assert _mode(publish) == 0o755
-    assert _mode(publish / "runs") == 0o755
-    assert _mode(publish / "index.json") == 0o644
-    assert _mode(publish / ".nojekyll") == 0o644
+    run_id = livingproof_results.GOLDEN_RUN_ID
+    for path in (
+        publish,
+        publish / "runs",
+        publish / "runs" / run_id,
+        publish / "index.html",
+        publish / "index.json",
+        publish / ".nojekyll",
+    ):
+        assert os.access(path, os.R_OK), path
+    assert (publish / ".nojekyll").read_bytes() == b""
 
 
 def test_assemble_accepts_an_output_whose_name_starts_with_a_dash(tmp_path):
-    bin_dir, _capture = _fake_livingproof(tmp_path)
+    bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
     env["INPUT_OUTPUT"] = "-site"
-    (tmp_path / "livingproof-report-results").mkdir()
+    results = tmp_path / "livingproof-report-results"
+    results.mkdir()
     completed = _run("assemble", env, tmp_path)
     assert completed.returncode == 0, completed.stderr
-    publish = tmp_path / "-site"
-    assert (publish / ".nojekyll").read_bytes() == b""
-    assert _mode(publish) == 0o755
-    assert _mode(publish / ".nojekyll") == 0o644
+    assert _invocations(capture) == [
+        [
+            "report",
+            "assemble",
+            "--results-dir",
+            str(results),
+            "--output",
+            "-site",
+        ]
+    ]
 
 
 def test_readme_states_the_skeleton_and_what_is_planned():
@@ -510,16 +1013,27 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "output" in text
     assert ".nojekyll" in text
     assert "RUNNER_TEMP" in text
-    assert "mktemp -d" in text
+    assert "mktemp" not in text
     assert "pull-requests: write" in text
     assert "Living-Proof-Labs/report-action@<ref>" in text
     assert "uses: ./" not in text
-    assert "exists and is not empty" in text
+    assert "uv tool install" in text
+    assert "astral-sh/setup-uv@" in text
+    assert 'echo "$HOME/.local/bin" >> "$GITHUB_PATH"' in text
+    assert "An empty output string is refused" in text
+    assert "A file is refused, and a symlink is refused." in text
+    assert "stray file" in text
+    assert "exists and is not empty" not in text
+    assert "publish copy" not in text.lower()
+    assert "until a release" not in text.lower()
     assert "https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23" in text
     assert "may allow" not in text
     assert "when uv is missing" not in text
     assert "whenever `Taskfile.yml` is present" in text
-    assert "may allow" not in RUN_SH.read_text(encoding="utf-8")
+    run_sh = RUN_SH.read_text(encoding="utf-8")
+    assert "may allow" not in run_sh
+    assert "mktemp" not in run_sh
+    assert "chmod" not in run_sh
 
 
 def test_exercise_workflow_checks_the_golden_publish_directory():
@@ -539,9 +1053,27 @@ def test_exercise_workflow_checks_the_golden_publish_directory():
     assert "run.json" in exercise
     assert ".nojekyll" in exercise
     assert "GOLDEN_RUN_ID" in exercise
-    assert "livingproof-assemble." in exercise
+    assert "livingproof-assemble." not in exercise
     assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2" in exercise
     assert "required-jobs: verify, exercise, release-candidate" in text
     assert "needs: [verify, exercise, release-candidate]" in text
     release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     assert "actions: read" in _job(release, "verify")
+
+
+def test_bytecode_stays_untracked():
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "__pycache__/" in gitignore
+    assert "*.pyc" in gitignore
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    bad = [
+        name.decode()
+        for name in tracked.split(b"\0")
+        if name.endswith(b".pyc") or b"__pycache__/" in name
+    ]
+    assert bad == []
