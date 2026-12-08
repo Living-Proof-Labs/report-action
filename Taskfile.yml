@@ -11,9 +11,9 @@ tasks:
     cmds:
       - 'true'
   test:
-    desc: Placeholder test
+    desc: Test repository manual presence
     cmds:
-      - 'true'
+      - node --test tests/manual-present.test.mjs
   verify:
     desc: Run checks and tests
     cmds:
