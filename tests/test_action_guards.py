@@ -291,53 +291,45 @@ def _reporting_hits(text: str) -> list[str]:
     return [pattern.pattern for pattern in REPORTING if pattern.search(text)]
 
 
-def _permission_values(text: str) -> list[tuple[int, object]]:
-    """YAML-load every permissions value, at any indent.
+def _yaml_document(text: str) -> dict:
+    """Parse a workflow or action document.
 
-    Quotes, comments, and spacing are YAML syntax, so ``pull-requests: 'write'``
-    and ``issues: write # x`` are the same grant as an unquoted line.
+    PyYAML 1.1 loads a bare ``on:`` key as ``True``. Callers look up ``jobs`` and
+    ``permissions`` by those string keys, and they do not read triggers with ``["on"]``.
     """
-    lines = text.splitlines()
-    values: list[tuple[int, object]] = []
-    index = 0
-    while index < len(lines):
-        match = re.match(r"^(?P<indent> *)permissions:.*$", lines[index])
-        if match is None:
-            index += 1
-            continue
-        indent = len(match.group("indent"))
-        end = index + 1
-        while end < len(lines):
-            line = lines[end]
-            if line.strip() == "":
-                nxt = end + 1
-                while nxt < len(lines) and lines[nxt].strip() == "":
-                    nxt += 1
-                if nxt < len(lines) and (len(lines[nxt]) - len(lines[nxt].lstrip(" "))) > indent:
-                    end = nxt
-                    continue
-                break
-            if (len(line) - len(line.lstrip(" "))) > indent:
-                end += 1
-                continue
-            break
-        block = [lines[index][indent:]]
-        block.extend(line[indent:] for line in lines[index + 1 : end])
-        loaded = yaml.safe_load("\n".join(block))
-        if isinstance(loaded, dict) and set(loaded) == {"permissions"}:
-            values.append((index, loaded["permissions"]))
-        else:
-            values.append((index, loaded))
-        index = end
-    return values
+    loaded = yaml.safe_load(text)
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, dict):
+        raise TypeError("YAML document is not a mapping")
+    return loaded
+
+
+def _permissions_entries(text: str) -> list[tuple[str, object]]:
+    """Top-level permissions, then each job's permissions, from the parsed document."""
+    document = _yaml_document(text)
+    entries: list[tuple[str, object]] = []
+    if "permissions" in document:
+        entries.append(("workflow", document["permissions"]))
+    jobs = document.get("jobs")
+    if not isinstance(jobs, dict):
+        return entries
+    for name, job in jobs.items():
+        if isinstance(job, dict) and "permissions" in job:
+            entries.append((str(name), job["permissions"]))
+    return entries
 
 
 def _job_permissions(job: str) -> object:
     """YAML-load the single permissions value in one job body."""
-    values = _permission_values(job)
-    if len(values) != 1:
-        raise AssertionError(f"expected one permissions block, found {values!r}")
-    return values[0][1]
+    found = [
+        body["permissions"]
+        for body in _yaml_document(job).values()
+        if isinstance(body, dict) and "permissions" in body
+    ]
+    if len(found) != 1:
+        raise AssertionError(f"expected one permissions block, found {found!r}")
+    return found[0]
 
 
 def _reporting_writes(value: object, *, allow_pages: bool = False) -> list[str]:
@@ -357,26 +349,16 @@ def _reporting_writes(value: object, *, allow_pages: bool = False) -> list[str]:
     ]
 
 
-def _deploy_docs_permissions_line(text: str) -> int | None:
-    """Line index of the deploy-docs permissions block, whatever its mapping is."""
-    if not re.search(r"(?m)^  deploy-docs:\s*(?:#.*)?$", text):
-        return None
-    job = _job(text, "deploy-docs")
-    job_line = text[: text.index(job)].count("\n")
-    start, _value = _permission_values(job)[0]
-    return job_line + start
-
-
 def _permission_problems(text: str) -> list[str]:
-    """Reporting writes in every permissions block.
+    """Reporting writes in the parsed top-level and job permissions.
 
-    The deploy-docs block may grant ``pages: write``. Any other reporting
-    write there, and every reporting write elsewhere, is a problem.
+    The deploy-docs job may grant ``pages: write``. Any other reporting write
+    there, and every reporting write elsewhere, is a problem. ``write-all`` is
+    refused as a string or as the whole permissions value.
     """
-    allowed = _deploy_docs_permissions_line(text)
     problems: list[str] = []
-    for start, value in _permission_values(text):
-        problems.extend(_reporting_writes(value, allow_pages=start == allowed))
+    for name, value in _permissions_entries(text):
+        problems.extend(_reporting_writes(value, allow_pages=name == "deploy-docs"))
     return problems
 
 
@@ -587,6 +569,60 @@ def test_yaml_permissions_refuse_quoted_and_commented_writes(
         assert old in job
         mutated = release.replace(job, job.replace(old, new, 1), 1)
     assert grant in _permission_problems(mutated)
+
+
+_PERMISSION_KEYS = {
+    "plain": "permissions:",
+    "double-quoted": '"permissions":',
+    "single-quoted": "'permissions':",
+    "spaced-colon": "permissions :",
+}
+
+
+def _verify_with_permissions_key(spelling: str, scope: str, grant: str) -> str:
+    key = _PERMISSION_KEYS[spelling]
+    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    if grant == "write-all":
+        top = f"{key} write-all\n"
+        job = f"    {key} write-all\n"
+    else:
+        top = f"{key}\n  pull-requests: write\n"
+        job = f"    {key}\n      pull-requests: write\n"
+    if scope == "workflow-top":
+        old = "permissions:\n  contents: read\n"
+        assert old in text
+        return text.replace(old, top, 1)
+    old = "  verify:\n    runs-on: ubuntu-24.04\n"
+    assert old in text
+    return text.replace(old, "  verify:\n" + job + "    runs-on: ubuntu-24.04\n", 1)
+
+
+@pytest.mark.parametrize("spelling", ["plain", "double-quoted", "single-quoted", "spaced-colon"])
+@pytest.mark.parametrize("scope", ["workflow-top", "verify-job"])
+@pytest.mark.parametrize("grant", ["write-all", "pull-requests"])
+def test_permissions_key_spellings_are_refused(spelling: str, scope: str, grant: str):
+    text = _verify_with_permissions_key(spelling, scope, grant)
+    document = _yaml_document(text)
+    if scope == "workflow-top":
+        value = document["permissions"]
+    else:
+        value = document["jobs"]["verify"]["permissions"]
+    if grant == "write-all":
+        assert value == "write-all"
+        assert "write-all" in _permission_problems(text)
+    else:
+        assert value["pull-requests"] == "write"
+        assert "pull-requests: write" in _permission_problems(text)
+
+
+def test_bare_on_does_not_hide_jobs_or_permissions():
+    document = _yaml_document(VERIFY_WORKFLOW.read_text(encoding="utf-8"))
+    assert True in document
+    assert "on" not in document
+    assert isinstance(document[True], dict)
+    assert document["permissions"] == {"contents": "read"}
+    assert "verify" in document["jobs"]
+    assert _permission_problems(VERIFY_WORKFLOW.read_text(encoding="utf-8")) == []
 
 
 def test_deploy_docs_exact_mapping_rejects_contents_write():
