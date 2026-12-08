@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import livingproof_results
@@ -75,6 +76,12 @@ ALLOWED_RUNS = {
     'bash "${{ github.action_path }}/run.sh" pull',
     'bash "${{ github.action_path }}/run.sh" assemble',
 }
+_FLOORED = (
+    "livingproof",
+    "livingproof-results-github-actions",
+    "livingproof-reporter",
+)
+_REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def _workflows() -> list[Path]:
@@ -256,13 +263,32 @@ def test_action_and_workflows_do_not_report():
     assert "write" not in exercise
 
 
+def _dependency_specs(text: str) -> dict[str, list[str]]:
+    """Map each project dependency name to its specifier text, version numbers aside."""
+    document = tomllib.loads(text)
+    specs: dict[str, list[str]] = {}
+    for requirement in document["project"]["dependencies"]:
+        body = requirement.split(";", 1)[0].strip()
+        name = _REQUIREMENT_NAME.match(body)
+        assert name, requirement
+        specs.setdefault(name.group(0), []).append(body[name.end() :].strip())
+    return specs
+
+
 def test_dependency_floors_are_minimums():
-    """Floors state true minimums. The locked version is not asserted."""
-    deps = PYPROJECT.read_text(encoding="utf-8").split("[dependency-groups]", 1)[0]
-    assert "livingproof>=4.0.0" in deps
-    assert "livingproof-results-github-actions>=2.0.0" in deps
-    assert "livingproof-reporter>=3.2.0" in deps
-    assert "==" not in deps
+    """Each runtime package is one >= floor, with no pin or upper bound.
+
+    The version number is not asserted, so a Renovate floor bump still passes.
+    """
+    specs = _dependency_specs(PYPROJECT.read_text(encoding="utf-8"))
+    for name in _FLOORED:
+        assert name in specs, name
+        assert len(specs[name]) == 1, specs[name]
+        spec = specs[name][0]
+        assert spec.startswith(">="), spec
+        assert "==" not in spec, spec
+        assert "<" not in spec, spec
+        assert "," not in spec, spec
 
 
 def test_run_sh_forwards_load_and_optional_flags(tmp_path):
