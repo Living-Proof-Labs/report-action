@@ -10,6 +10,8 @@ import tomllib
 from pathlib import Path
 
 import livingproof_results
+import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_SH = ROOT / "run.sh"
@@ -23,12 +25,25 @@ PYPROJECT = ROOT / "pyproject.toml"
 # the semantic-release workflow and is not in this list.
 _PAGES_WRITE = re.compile(r"pages:\s*write")
 _STEP_SUMMARY = re.compile(r"GITHUB_STEP_SUMMARY")
+# A whole line, so write-all is caught at workflow scope and on a job, including
+# a quoted value, and a longer token does not match.
+_WRITE_ALL = re.compile(
+    r"(?m)^[ \t]*permissions:[ \t]*(?:write-all|[\"']write-all[\"'])[ \t]*(?:#.*)?$"
+)
+# The manual deploy's permissions, and the one stale-deploy summary line.
+_DEPLOY_DOCS_PERMISSIONS = {
+    "contents": "read",
+    "pages": "write",
+    "id-token": "write",
+}
+_STALE_DEPLOY_SUMMARY = 'with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:'
 REPORTING = (
     re.compile(r"pull-requests:\s*write"),
     re.compile(r"checks:\s*write"),
     _PAGES_WRITE,
     re.compile(r"issues:\s*write"),
     _STEP_SUMMARY,
+    _WRITE_ALL,
     re.compile(r"createComment"),
     re.compile(r"createReviewComment"),
     re.compile(r"actions/github-script"),
@@ -277,19 +292,68 @@ def _reporting_hits(text: str) -> list[str]:
     return [pattern.pattern for pattern in REPORTING if pattern.search(text)]
 
 
-def _is_deploy_docs_allowance(line: str) -> bool:
-    """True for the manual deploy's pages: write line or its step-summary line.
+def _permissions_span(job: str) -> tuple[int, int]:
+    """Return the line span of the job-level permissions block."""
+    lines = job.splitlines()
+    start = next(
+        (index for index, line in enumerate(lines) if re.match(r"^    permissions:", line)),
+        None,
+    )
+    if start is None:
+        raise AssertionError("deploy-docs job has no permissions")
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() == "":
+            nxt = end + 1
+            while nxt < len(lines) and lines[nxt].strip() == "":
+                nxt += 1
+            if nxt < len(lines) and lines[nxt].startswith("     "):
+                end = nxt
+                continue
+            break
+        if line.startswith("     "):
+            end += 1
+            continue
+        break
+    return start, end
 
-    Any other reporting pattern on the same line stays visible to the scan.
+
+def _job_permissions(job: str) -> object:
+    """YAML-load the deploy-docs job's permissions value.
+
+    Comments and quotes are part of the mapping, so ``contents: write # needed``
+    and ``contents: 'write'`` both count.
     """
-    matched = [pattern for pattern in REPORTING if pattern.search(line)]
-    return bool(matched) and all(pattern in {_PAGES_WRITE, _STEP_SUMMARY} for pattern in matched)
+    lines = job.splitlines()
+    start, end = _permissions_span(job)
+    block = [lines[start][4:]]
+    block.extend(line[4:] for line in lines[start + 1 : end])
+    loaded = yaml.safe_load("\n".join(block))
+    if isinstance(loaded, dict) and set(loaded) == {"permissions"}:
+        return loaded["permissions"]
+    return loaded
+
+
+def _drop_job_permissions_block(job: str) -> str:
+    lines = job.splitlines(keepends=True)
+    start, end = _permissions_span(job)
+    return "".join(lines[:start] + lines[end:])
 
 
 def _without_deploy_docs_allowance(text: str) -> str:
-    """Drop only the known deploy-docs lines, then scan the job with the rest."""
+    """Drop the known summary line, and a permissions block that is the manual deploy.
+
+    Any other ``GITHUB_STEP_SUMMARY`` line stays visible. A permissions block that
+    is not the manual deploy mapping stays visible too.
+    """
     job = _job(text, "deploy-docs")
-    kept = [line for line in job.splitlines(keepends=True) if not _is_deploy_docs_allowance(line)]
+    revised = job
+    if _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS:
+        revised = _drop_job_permissions_block(revised)
+    kept = [
+        line for line in revised.splitlines(keepends=True) if line.strip() != _STALE_DEPLOY_SUMMARY
+    ]
     return text.replace(job, "".join(kept), 1)
 
 
@@ -298,8 +362,9 @@ def test_action_and_workflows_do_not_report():
     hits = []
     for path in surfaces:
         text = path.read_text(encoding="utf-8")
-        # deploy-docs publishes the repository manual. Only its pages: write
-        # permission and its stale-deploy step-summary line are allowed.
+        # deploy-docs publishes the repository manual. Its permissions mapping
+        # is checked as YAML. Only the known stale-deploy summary line is
+        # omitted from this text scan.
         if path == RELEASE_WORKFLOW:
             text = _without_deploy_docs_allowance(text)
         for pattern in _reporting_hits(text):
@@ -313,17 +378,9 @@ def test_action_and_workflows_do_not_report():
 
     release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     job = _job(release, "deploy-docs")
-    assert "pages: write" in job
-    assert "GITHUB_STEP_SUMMARY" in job
-    # pages: write is the reporting allowance. id-token: write is the Pages
-    # OIDC permission deploy-pages needs; it is not a reporting permission.
-    # Any other write permission in this job fails the test.
-    write_permissions = re.findall(
-        r"^\s+([A-Za-z0-9_-]+):\s*write\s*$",
-        job,
-        re.MULTILINE,
-    )
-    assert write_permissions == ["pages", "id-token"]
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    summary_lines = [line.strip() for line in job.splitlines() if "GITHUB_STEP_SUMMARY" in line]
+    assert summary_lines == [_STALE_DEPLOY_SUMMARY]
     assert _reporting_hits(_without_deploy_docs_allowance(release)) == []
     for permission in ("pull-requests: write", "checks: write", "issues: write"):
         mutated_job = job.replace(
@@ -342,6 +399,89 @@ def test_action_and_workflows_do_not_report():
         mutated = release.replace(job, mutated_job, 1)
         found = _reporting_hits(_without_deploy_docs_allowance(mutated))
         assert any(token in hit for hit in found), (token, found)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(
+            "      id-token: write\n",
+            "      id-token: write\n      contents: write # needed\n",
+            id="contents-write-comment",
+        ),
+        pytest.param(
+            "      id-token: write\n",
+            "      id-token: write\n      actions: write  # cache\n",
+            id="actions-write-comment",
+        ),
+        pytest.param(
+            "      contents: read\n",
+            "      contents: 'write'\n",
+            id="contents-quoted-write",
+        ),
+        pytest.param(
+            "      id-token: write\n",
+            '      id-token: write\n      deployments: "write"\n',
+            id="deployments-double-quoted-write",
+        ),
+    ],
+)
+def test_deploy_docs_permissions_reject_yaml_spellings(old: str, new: str):
+    """Comments and quotes are permissions, which the old line regex ignored."""
+    job = _job(RELEASE_WORKFLOW.read_text(encoding="utf-8"), "deploy-docs")
+    assert old in job
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    assert _job_permissions(job.replace(old, new, 1)) != _DEPLOY_DOCS_PERMISSIONS
+
+
+def test_deploy_docs_rejects_an_added_step_summary():
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    job = _job(release, "deploy-docs")
+    summary_lines = [line.strip() for line in job.splitlines() if "GITHUB_STEP_SUMMARY" in line]
+    assert summary_lines == [_STALE_DEPLOY_SUMMARY]
+    mutated_job = job.replace(
+        "    steps:\n",
+        '    steps:\n      - run: echo hi >> "$GITHUB_STEP_SUMMARY"\n',
+        1,
+    )
+    mutated = release.replace(job, mutated_job, 1)
+    found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+    assert _STEP_SUMMARY.pattern in found, found
+
+
+def _with_write_all(where: str) -> str:
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    if where == "workflow-top":
+        text = release.replace(
+            "permissions:\n  contents: read\njobs:\n",
+            "permissions: write-all\njobs:\n",
+            1,
+        )
+        assert text != release
+        return _without_deploy_docs_allowance(text)
+    if where == "build-manual":
+        manual = _job(release, "build-manual")
+        manual_write_all = manual.replace(
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions: write-all\n    outputs:\n",
+            1,
+        )
+        assert manual_write_all != manual
+        return _without_deploy_docs_allowance(release.replace(manual, manual_write_all, 1))
+    verify = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    quoted = verify.replace(
+        "  exercise:\n    permissions:\n      contents: read\n      actions: read\n",
+        "  exercise:\n    permissions: 'write-all'\n",
+        1,
+    )
+    assert quoted != verify
+    return quoted
+
+
+@pytest.mark.parametrize("where", ["workflow-top", "build-manual", "exercise-quoted"])
+def test_write_all_is_refused(where: str):
+    found = _reporting_hits(_with_write_all(where))
+    assert _WRITE_ALL.pattern in found, found
 
 
 def _dependency_specs(text: str) -> dict[str, list[str]]:
