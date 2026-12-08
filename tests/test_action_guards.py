@@ -25,11 +25,9 @@ PYPROJECT = ROOT / "pyproject.toml"
 # the semantic-release workflow and is not in this list.
 _PAGES_WRITE = re.compile(r"pages:\s*write")
 _STEP_SUMMARY = re.compile(r"GITHUB_STEP_SUMMARY")
-# A whole line, so write-all is caught at workflow scope and on a job, including
-# a quoted value, and a longer token does not match.
-_WRITE_ALL = re.compile(
-    r"(?m)^[ \t]*permissions:[ \t]*(?:write-all|[\"']write-all[\"'])[ \t]*(?:#.*)?$"
-)
+# Permission keys whose write grant is reporting. contents: write on the release
+# job is intentionally absent. statuses is included with the keys REPORTING names.
+_REPORTING_WRITE_KEYS = frozenset({"pull-requests", "issues", "checks", "pages", "statuses"})
 # The manual deploy's permissions, and the one stale-deploy summary line.
 _DEPLOY_DOCS_PERMISSIONS = {
     "contents": "read",
@@ -43,7 +41,6 @@ REPORTING = (
     _PAGES_WRITE,
     re.compile(r"issues:\s*write"),
     _STEP_SUMMARY,
-    _WRITE_ALL,
     re.compile(r"createComment"),
     re.compile(r"createReviewComment"),
     re.compile(r"actions/github-script"),
@@ -292,67 +289,106 @@ def _reporting_hits(text: str) -> list[str]:
     return [pattern.pattern for pattern in REPORTING if pattern.search(text)]
 
 
-def _permissions_span(job: str) -> tuple[int, int]:
-    """Return the line span of the job-level permissions block."""
-    lines = job.splitlines()
-    start = next(
-        (index for index, line in enumerate(lines) if re.match(r"^    permissions:", line)),
-        None,
-    )
-    if start is None:
-        raise AssertionError("deploy-docs job has no permissions")
-    end = start + 1
-    while end < len(lines):
-        line = lines[end]
-        if line.strip() == "":
-            nxt = end + 1
-            while nxt < len(lines) and lines[nxt].strip() == "":
-                nxt += 1
-            if nxt < len(lines) and lines[nxt].startswith("     "):
-                end = nxt
+def _permission_values(text: str) -> list[tuple[int, object]]:
+    """YAML-load every permissions value, at any indent.
+
+    Quotes, comments, and spacing are YAML syntax, so ``pull-requests: 'write'``
+    and ``issues: write # x`` are the same grant as an unquoted line.
+    """
+    lines = text.splitlines()
+    values: list[tuple[int, object]] = []
+    index = 0
+    while index < len(lines):
+        match = re.match(r"^(?P<indent> *)permissions:.*$", lines[index])
+        if match is None:
+            index += 1
+            continue
+        indent = len(match.group("indent"))
+        end = index + 1
+        while end < len(lines):
+            line = lines[end]
+            if line.strip() == "":
+                nxt = end + 1
+                while nxt < len(lines) and lines[nxt].strip() == "":
+                    nxt += 1
+                if nxt < len(lines) and (len(lines[nxt]) - len(lines[nxt].lstrip(" "))) > indent:
+                    end = nxt
+                    continue
+                break
+            if (len(line) - len(line.lstrip(" "))) > indent:
+                end += 1
                 continue
             break
-        if line.startswith("     "):
-            end += 1
-            continue
-        break
-    return start, end
+        block = [lines[index][indent:]]
+        block.extend(line[indent:] for line in lines[index + 1 : end])
+        loaded = yaml.safe_load("\n".join(block))
+        if isinstance(loaded, dict) and set(loaded) == {"permissions"}:
+            values.append((index, loaded["permissions"]))
+        else:
+            values.append((index, loaded))
+        index = end
+    return values
 
 
 def _job_permissions(job: str) -> object:
-    """YAML-load the deploy-docs job's permissions value.
+    """YAML-load the single permissions value in one job body."""
+    values = _permission_values(job)
+    if len(values) != 1:
+        raise AssertionError(f"expected one permissions block, found {values!r}")
+    return values[0][1]
 
-    Comments and quotes are part of the mapping, so ``contents: write # needed``
-    and ``contents: 'write'`` both count.
+
+def _reporting_writes(value: object, *, allow_pages: bool = False) -> list[str]:
+    """Reporting writes and write-all granted by one permissions value.
+
+    ``pages: write`` is allowed only on the deploy-docs block. The exact
+    mapping check is what rejects any other change to that block.
     """
-    lines = job.splitlines()
-    start, end = _permissions_span(job)
-    block = [lines[start][4:]]
-    block.extend(line[4:] for line in lines[start + 1 : end])
-    loaded = yaml.safe_load("\n".join(block))
-    if isinstance(loaded, dict) and set(loaded) == {"permissions"}:
-        return loaded["permissions"]
-    return loaded
+    if value == "write-all":
+        return ["write-all"]
+    if not isinstance(value, dict):
+        return []
+    return [
+        f"{key}: write"
+        for key, item in value.items()
+        if key in _REPORTING_WRITE_KEYS and item == "write" and not (allow_pages and key == "pages")
+    ]
 
 
-def _drop_job_permissions_block(job: str) -> str:
-    lines = job.splitlines(keepends=True)
-    start, end = _permissions_span(job)
-    return "".join(lines[:start] + lines[end:])
+def _deploy_docs_permissions_line(text: str) -> int | None:
+    """Line index of the deploy-docs permissions block, whatever its mapping is."""
+    if not re.search(r"(?m)^  deploy-docs:\s*(?:#.*)?$", text):
+        return None
+    job = _job(text, "deploy-docs")
+    job_line = text[: text.index(job)].count("\n")
+    start, _value = _permission_values(job)[0]
+    return job_line + start
+
+
+def _permission_problems(text: str) -> list[str]:
+    """Reporting writes in every permissions block.
+
+    The deploy-docs block may grant ``pages: write``. Any other reporting
+    write there, and every reporting write elsewhere, is a problem.
+    """
+    allowed = _deploy_docs_permissions_line(text)
+    problems: list[str] = []
+    for start, value in _permission_values(text):
+        problems.extend(_reporting_writes(value, allow_pages=start == allowed))
+    return problems
 
 
 def _without_deploy_docs_allowance(text: str) -> str:
-    """Drop the known summary line, and a permissions block that is the manual deploy.
+    """Drop the known summary line and the literal ``pages: write`` permission line.
 
-    Any other ``GITHUB_STEP_SUMMARY`` line stays visible. A permissions block that
-    is not the manual deploy mapping stays visible too.
+    Any other ``GITHUB_STEP_SUMMARY`` line stays visible. Other permission
+    spellings stay in the text scan; the YAML mapping check reads them.
     """
     job = _job(text, "deploy-docs")
-    revised = job
-    if _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS:
-        revised = _drop_job_permissions_block(revised)
     kept = [
-        line for line in revised.splitlines(keepends=True) if line.strip() != _STALE_DEPLOY_SUMMARY
+        line
+        for line in job.splitlines(keepends=True)
+        if line.strip() not in {_STALE_DEPLOY_SUMMARY, "pages: write"}
     ]
     return text.replace(job, "".join(kept), 1)
 
@@ -362,9 +398,11 @@ def test_action_and_workflows_do_not_report():
     hits = []
     for path in surfaces:
         text = path.read_text(encoding="utf-8")
-        # deploy-docs publishes the repository manual. Its permissions mapping
-        # is checked as YAML. Only the known stale-deploy summary line is
-        # omitted from this text scan.
+        # Permissions are YAML, including quotes and comments. deploy-docs is
+        # the one block allowed to grant pages: write, and only as the exact
+        # mapping checked below. The text scan still sees reporting steps.
+        if path.suffix == ".yml":
+            assert _permission_problems(text) == [], path
         if path == RELEASE_WORKFLOW:
             text = _without_deploy_docs_allowance(text)
         for pattern in _reporting_hits(text):
@@ -458,7 +496,7 @@ def _with_write_all(where: str) -> str:
             1,
         )
         assert text != release
-        return _without_deploy_docs_allowance(text)
+        return text
     if where == "build-manual":
         manual = _job(release, "build-manual")
         manual_write_all = manual.replace(
@@ -467,7 +505,7 @@ def _with_write_all(where: str) -> str:
             1,
         )
         assert manual_write_all != manual
-        return _without_deploy_docs_allowance(release.replace(manual, manual_write_all, 1))
+        return release.replace(manual, manual_write_all, 1)
     verify = VERIFY_WORKFLOW.read_text(encoding="utf-8")
     quoted = verify.replace(
         "  exercise:\n    permissions:\n      contents: read\n      actions: read\n",
@@ -480,8 +518,84 @@ def _with_write_all(where: str) -> str:
 
 @pytest.mark.parametrize("where", ["workflow-top", "build-manual", "exercise-quoted"])
 def test_write_all_is_refused(where: str):
-    found = _reporting_hits(_with_write_all(where))
-    assert _WRITE_ALL.pattern in found, found
+    assert "write-all" in _permission_problems(_with_write_all(where))
+
+
+def _release_job(name: str) -> str:
+    return _job(RELEASE_WORKFLOW.read_text(encoding="utf-8"), name)
+
+
+@pytest.mark.parametrize(
+    ("label", "source", "old", "new", "grant"),
+    [
+        pytest.param(
+            "single-quoted",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      pull-requests: 'write'\n    outputs:\n",
+            "pull-requests: write",
+            id="pull-requests-single-quoted",
+        ),
+        pytest.param(
+            "double-quoted",
+            "release",
+            "    permissions:\n      contents: write\n",
+            '    permissions:\n      contents: write\n      pull-requests: "write"\n',
+            "pull-requests: write",
+            id="pull-requests-double-quoted",
+        ),
+        pytest.param(
+            "comment",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      issues: write # x\n    outputs:\n",
+            "issues: write",
+            id="issues-write-comment",
+        ),
+        pytest.param(
+            "workflow-top",
+            "workflow",
+            "permissions:\n  contents: read\njobs:\n",
+            'permissions:\n  contents: read\n  checks: "write"\njobs:\n',
+            "checks: write",
+            id="top-level-quoted-checks",
+        ),
+        pytest.param(
+            "statuses",
+            "build-manual",
+            "    permissions:\n      contents: read\n    outputs:\n",
+            "    permissions:\n      contents: read\n      statuses: 'write'\n    outputs:\n",
+            "statuses: write",
+            id="statuses-quoted-write",
+        ),
+    ],
+)
+def test_yaml_permissions_refuse_quoted_and_commented_writes(
+    label: str, source: str, old: str, new: str, grant: str
+):
+    """The old ``key: write`` line regex does not see quotes or a trailing comment."""
+    del label
+    if source == "workflow":
+        text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        assert old in text
+        mutated = text.replace(old, new, 1)
+    else:
+        release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        job = _job(release, source)
+        assert old in job
+        mutated = release.replace(job, job.replace(old, new, 1), 1)
+    assert grant in _permission_problems(mutated)
+
+
+def test_deploy_docs_exact_mapping_rejects_contents_write():
+    job = _release_job("deploy-docs")
+    assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
+    mutated = job.replace(
+        "      id-token: write\n",
+        "      id-token: write\n      contents: write\n",
+        1,
+    )
+    assert _job_permissions(mutated) != _DEPLOY_DOCS_PERMISSIONS
 
 
 def _dependency_specs(text: str) -> dict[str, list[str]]:
