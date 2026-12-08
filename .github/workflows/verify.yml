@@ -19,9 +19,63 @@ jobs:
         with:
           version: '3.54.0'
       - if: hashFiles('Taskfile.yml') != ''
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - if: hashFiles('Taskfile.yml') != ''
         run: |
           task setup
           task verify
+  exercise:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Install locked livingproof
+        run: uv sync --locked --no-python-downloads
+      - name: Put livingproof on PATH
+        run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Copy the golden results folder
+        id: golden
+        env:
+          DEST: ${{ runner.temp }}/golden-results
+        run: |
+          python -c 'import os, livingproof_results; livingproof_results.copy_golden(os.environ["DEST"])'
+          test -f "$DEST/index.json"
+          test -d "$DEST/runs"
+          echo "source=$DEST" >> "$GITHUB_OUTPUT"
+      - name: Stage and upload the golden results
+        id: stage
+        uses: Living-Proof-Labs/livingproof-results-github-actions@67081d3709f2af20497cb9ff229d157d35d0d461
+        with:
+          source: ${{ steps.golden.outputs.source }}
+          artifact-name: golden-results-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: '1'
+      - name: Pull, assemble, and upload
+        uses: ./
+        with:
+          target: "${{ github.repository }}#${{ steps.stage.outputs.artifact-id }}"
+          output: ${{ runner.temp }}/livingproof-report-publish
+      - name: Check the published directory
+        env:
+          PUBLISH: ${{ runner.temp }}/livingproof-report-publish
+        run: |
+          test -s "$PUBLISH/index.html"
+          test -s "$PUBLISH/index.json"
+          test -f "$PUBLISH/.nojekyll"
+          run_id="$(python -c 'import livingproof_results; print(livingproof_results.GOLDEN_RUN_ID)')"
+          test -n "$run_id"
+          test -s "$PUBLISH/runs/$run_id/run.json"
+          found=0
+          for dir in "$RUNNER_TEMP"/livingproof-assemble.*; do
+            test -d "$dir" || continue
+            found=1
+            test ! -e "$dir/.nojekyll"
+            test -s "$dir/index.html"
+            test "$dir" != "$PUBLISH"
+          done
+          test "$found" = 1
   release-candidate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
@@ -30,7 +84,7 @@ jobs:
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, release-candidate]
+    needs: [verify, exercise, release-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -38,5 +92,5 @@ jobs:
       - uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify, release-candidate
+          required-jobs: verify, exercise, release-candidate
           allowed-skips: '{"push":["release-candidate"],"workflow_dispatch":["release-candidate"],"merge_group":["release-candidate"]}'
