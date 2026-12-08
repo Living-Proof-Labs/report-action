@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import tomllib
 from pathlib import Path
@@ -22,12 +21,14 @@ PYPROJECT = ROOT / "pyproject.toml"
 
 # Same surfaces verify-action refuses. contents: write on the release job is
 # the semantic-release workflow and is not in this list.
+_PAGES_WRITE = re.compile(r"pages:\s*write")
+_STEP_SUMMARY = re.compile(r"GITHUB_STEP_SUMMARY")
 REPORTING = (
     re.compile(r"pull-requests:\s*write"),
     re.compile(r"checks:\s*write"),
-    re.compile(r"pages:\s*write"),
+    _PAGES_WRITE,
     re.compile(r"issues:\s*write"),
-    re.compile(r"GITHUB_STEP_SUMMARY"),
+    _STEP_SUMMARY,
     re.compile(r"createComment"),
     re.compile(r"createReviewComment"),
     re.compile(r"actions/github-script"),
@@ -41,9 +42,8 @@ REPORTING = (
     re.compile(r"github\.rest\.checks"),
 )
 
-# Stripped run.sh lines. Assemble's --output is the fresh directory. The only
-# extra commands refuse a non-empty publish folder, copy into an empty one,
-# add .nojekyll, and make the tree readable.
+# Stripped run.sh lines. Assemble's --output is the caller's publish folder.
+# The only extra commands refuse an empty output, a symlink, and a file.
 RUN_SH_LINES = [
     "set -euo pipefail",
     'mode="${1:?usage: run.sh pull|assemble}"',
@@ -62,25 +62,19 @@ RUN_SH_LINES = [
     'livingproof "${args[@]}"',
     ";;",
     "assemble)",
-    'if [[ -e "$INPUT_OUTPUT" || -L "$INPUT_OUTPUT" ]]; then',
-    'if [[ -L "$INPUT_OUTPUT" || ! -d "$INPUT_OUTPUT" ]]; then',
-    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    'if [[ -z "${INPUT_OUTPUT}" ]]; then',
+    "printf 'output is empty\\n' >&2",
     "exit 1",
     "fi",
-    "shopt -s nullglob dotglob",
-    'entries=("$INPUT_OUTPUT"/*)',
-    "shopt -u nullglob dotglob",
-    "if (( ${#entries[@]} > 0 )); then",
-    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    'if [[ -L "$INPUT_OUTPUT" ]]; then',
+    "printf 'output %s is a symlink\\n' \"$INPUT_OUTPUT\" >&2",
     "exit 1",
     "fi",
+    'if [[ -e "$INPUT_OUTPUT" && ! -d "$INPUT_OUTPUT" ]]; then',
+    "printf 'output %s is a file\\n' \"$INPUT_OUTPUT\" >&2",
+    "exit 1",
     "fi",
-    'assemble_dir="$(mktemp -d "$tmp/livingproof-assemble.XXXXXX")"',
-    'livingproof report assemble --results-dir "$results_dir" --output "$assemble_dir"',
-    'mkdir -p -- "$INPUT_OUTPUT"',
-    'cp -R -- "$assemble_dir"/. "$INPUT_OUTPUT"/',
-    ': > "$INPUT_OUTPUT/.nojekyll"',
-    'chmod -R u=rwX,go=rX -- "$INPUT_OUTPUT"',
+    'livingproof report assemble --results-dir "$results_dir" --output "$INPUT_OUTPUT"',
     ";;",
     "*)",
     "printf 'usage: run.sh pull|assemble\\n' >&2",
@@ -213,10 +207,6 @@ def _run(mode: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProce
     )
 
 
-def _mode(path: Path) -> int:
-    return stat.S_IMODE(path.stat().st_mode)
-
-
 def _tree_fingerprint(path: Path) -> str:
     """Hash the listing and file bytes under path. Directory bytes are the names."""
     rows: list[str] = []
@@ -283,24 +273,75 @@ def test_action_never_calls_the_verifier():
     assert hits == []
 
 
+def _reporting_hits(text: str) -> list[str]:
+    return [pattern.pattern for pattern in REPORTING if pattern.search(text)]
+
+
+def _is_deploy_docs_allowance(line: str) -> bool:
+    """True for the manual deploy's pages: write line or its step-summary line.
+
+    Any other reporting pattern on the same line stays visible to the scan.
+    """
+    matched = [pattern for pattern in REPORTING if pattern.search(line)]
+    return bool(matched) and all(pattern in {_PAGES_WRITE, _STEP_SUMMARY} for pattern in matched)
+
+
+def _without_deploy_docs_allowance(text: str) -> str:
+    """Drop only the known deploy-docs lines, then scan the job with the rest."""
+    job = _job(text, "deploy-docs")
+    kept = [line for line in job.splitlines(keepends=True) if not _is_deploy_docs_allowance(line)]
+    return text.replace(job, "".join(kept), 1)
+
+
 def test_action_and_workflows_do_not_report():
     surfaces = [ACTION, RUN_SH, *_workflows()]
     hits = []
     for path in surfaces:
         text = path.read_text(encoding="utf-8")
-        # deploy-docs publishes the repository manual. Its pages: write permission
-        # and stale-deploy step summary come from main, not from this action.
+        # deploy-docs publishes the repository manual. Only its pages: write
+        # permission and its stale-deploy step-summary line are allowed.
         if path == RELEASE_WORKFLOW:
-            text = text.replace(_job(text, "deploy-docs"), "", 1)
-        for pattern in REPORTING:
-            if pattern.search(text):
-                hits.append(f"{path.relative_to(ROOT)} matches {pattern.pattern}")
+            text = _without_deploy_docs_allowance(text)
+        for pattern in _reporting_hits(text):
+            hits.append(f"{path.relative_to(ROOT)} matches {pattern}")
     assert hits == []
     exercise = _job(VERIFY_WORKFLOW.read_text(encoding="utf-8"), "exercise")
     assert "pull-requests: write" not in exercise
     assert "contents: read" in exercise
     assert "actions: read" in exercise
     assert "write" not in exercise
+
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    job = _job(release, "deploy-docs")
+    assert "pages: write" in job
+    assert "GITHUB_STEP_SUMMARY" in job
+    # pages: write is the reporting allowance. id-token: write is the Pages
+    # OIDC permission deploy-pages needs; it is not a reporting permission.
+    # Any other write permission in this job fails the test.
+    write_permissions = re.findall(
+        r"^\s+([A-Za-z0-9_-]+):\s*write\s*$",
+        job,
+        re.MULTILINE,
+    )
+    assert write_permissions == ["pages", "id-token"]
+    assert _reporting_hits(_without_deploy_docs_allowance(release)) == []
+    for permission in ("pull-requests: write", "checks: write", "issues: write"):
+        mutated_job = job.replace(
+            "      pages: write\n",
+            f"      pages: write\n      {permission}\n",
+            1,
+        )
+        mutated = release.replace(job, mutated_job, 1)
+        found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+        assert permission.split(":", 1)[0] in " ".join(found), (permission, found)
+    for snippet, token in (
+        ("      - uses: actions/github-script@000\n", "github-script"),
+        ("      - uses: dorny/test-reporter@000\n", "test-reporter"),
+    ):
+        mutated_job = job.replace("    steps:\n", f"    steps:\n{snippet}", 1)
+        mutated = release.replace(job, mutated_job, 1)
+        found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+        assert any(token in hit for hit in found), (token, found)
 
 
 def _dependency_specs(text: str) -> dict[str, list[str]]:
@@ -369,44 +410,29 @@ def test_run_sh_forwards_load_and_optional_flags(tmp_path):
     ]
 
 
-def test_assemble_always_targets_a_fresh_empty_directory(tmp_path):
+def test_assemble_targets_the_caller_output(tmp_path):
     bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
-    publish = tmp_path / "publish"
-    env["INPUT_OUTPUT"] = str(publish)
     results = tmp_path / "livingproof-report-results"
     results.mkdir()
-    outputs: list[Path] = []
-    publishes: list[Path] = []
-    for index in range(2):
-        publish = tmp_path / f"publish-{index}"
-        env["INPUT_OUTPUT"] = str(publish)
-        completed = _run("assemble", env, tmp_path)
-        assert completed.returncode == 0, completed.stderr
-        invocation = _invocations(capture)[-1]
-        assert invocation[:4] == [
+    publish = tmp_path / "publish"
+    env["INPUT_OUTPUT"] = str(publish)
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
             "report",
             "assemble",
             "--results-dir",
             str(results),
+            "--output",
+            str(publish),
         ]
-        assert invocation[4] == "--output"
-        output = Path(invocation[5])
-        assert output != publish
-        assert output.is_dir()
-        assert list(output.iterdir()) == []
-        assert output.name.startswith("livingproof-assemble.")
-        assert not (output / ".nojekyll").exists()
-        outputs.append(output)
-        publishes.append(publish)
-    assert outputs[0] != outputs[1]
-    assert {(path / ".nojekyll").read_bytes() for path in publishes} == {b""}
-    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
-        (path / ".nojekyll").resolve() for path in publishes
-    }
+    ]
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
 
 
-def test_golden_assemble_twice_succeeds(tmp_path):
+def test_assemble_writes_the_golden_report_into_empty_and_missing_outputs(tmp_path):
     env = _base_env(tmp_path)
     livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
     empty = tmp_path / "empty-publish"
@@ -426,24 +452,33 @@ def test_golden_assemble_twice_succeeds(tmp_path):
         assert (publish / ".nojekyll").read_bytes() == b""
         index = json.loads((publish / "index.json").read_text(encoding="utf-8"))
         assert run_id in [entry["id"] for entry in index["runs"]]
-        assert _mode(publish) == 0o755
-        assert _mode(publish / "runs") == 0o755
-        assert _mode(publish / "index.json") == 0o644
-        assert _mode(publish / "index.html") == 0o644
-        assert _mode(publish / ".nojekyll") == 0o644
-    assemble_dirs = sorted(tmp_path.glob("livingproof-assemble.*"))
-    assert len(assemble_dirs) == 2
-    for directory in assemble_dirs:
-        assert directory.resolve() not in {path.resolve() for path in publishes}
-        assert (directory / "index.html").is_file()
-        assert (directory / "runs" / run_id / "run.json").is_file()
-        assert not (directory / ".nojekyll").exists()
-    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
-        (path / ".nojekyll").resolve() for path in publishes
-    }
+        assert os.access(publish / "index.html", os.R_OK)
+        assert os.access(publish / "index.json", os.R_OK)
+        assert os.access(publish / ".nojekyll", os.R_OK)
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
 
 
-def test_assemble_refuses_a_non_empty_output(tmp_path):
+def test_assemble_accepts_nojekyll_only_and_a_previous_assemble(tmp_path):
+    env = _base_env(tmp_path)
+    livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
+    publish = tmp_path / "publish"
+    publish.mkdir()
+    (publish / ".nojekyll").write_bytes(b"")
+    env["INPUT_OUTPUT"] = str(publish)
+    first = _run("assemble", env, tmp_path)
+    assert first.returncode == 0, first.stderr + first.stdout
+    run_id = livingproof_results.GOLDEN_RUN_ID
+    assert (publish / "index.html").is_file()
+    assert (publish / "runs" / run_id / "run.json").is_file()
+    assert (publish / ".nojekyll").read_bytes() == b""
+    second = _run("assemble", env, tmp_path)
+    assert second.returncode == 0, second.stderr + second.stdout
+    assert (publish / ".nojekyll").read_bytes() == b""
+    assert (publish / "runs" / run_id / "run.json").is_file()
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
+
+
+def test_assemble_refuses_a_stray_file_and_leaves_output_unchanged(tmp_path):
     env = _base_env(tmp_path)
     publish = tmp_path / "publish"
     stale = publish / "runs" / "stale-run"
@@ -455,16 +490,67 @@ def test_assemble_refuses_a_non_empty_output(tmp_path):
     env["INPUT_OUTPUT"] = str(publish)
     completed = _run("assemble", env, tmp_path)
     assert completed.returncode != 0
-    assert f"output {publish} exists and is not empty" in completed.stderr
     assert _tree_fingerprint(publish) == before
     assert (publish / "old.txt").read_text(encoding="utf-8") == "leave me\n"
     assert (stale / "run.json").read_text(encoding="utf-8") == '{"id": "stale"}\n'
     assert not (publish / "index.html").exists()
     assert not (publish / ".nojekyll").exists()
     assert list(tmp_path.glob("livingproof-assemble.*")) == []
+    leftovers = [
+        path.name
+        for path in tmp_path.iterdir()
+        if ".assemble-" in path.name or ".replaced-" in path.name
+    ]
+    assert leftovers == []
 
 
-def test_publish_files_are_readable_under_a_private_umask(tmp_path):
+def test_assemble_refuses_an_empty_output_before_running(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_OUTPUT"] = ""
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert "output is empty" in completed.stderr
+    assert "exists and is not empty" not in completed.stderr
+    assert not capture.exists()
+
+
+def test_assemble_refuses_a_file_output(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    target = tmp_path / "out"
+    target.write_text("keep\n", encoding="utf-8")
+    env["INPUT_OUTPUT"] = str(target)
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert f"output {target} is a file" in completed.stderr
+    assert "exists and is not empty" not in completed.stderr
+    assert "is a symlink" not in completed.stderr
+    assert target.read_text(encoding="utf-8") == "keep\n"
+    assert not capture.exists()
+
+
+def test_assemble_refuses_a_symlink_output(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    linked = tmp_path / "linked"
+    linked.symlink_to(empty, target_is_directory=True)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing")
+    for link in (linked, dangling):
+        env["INPUT_OUTPUT"] = str(link)
+        completed = _run("assemble", env, tmp_path)
+        assert completed.returncode != 0, link
+        assert f"output {link} is a symlink" in completed.stderr
+        assert "exists and is not empty" not in completed.stderr
+        assert "is a file" not in completed.stderr
+    assert list(empty.iterdir()) == []
+    assert not capture.exists()
+
+
+def test_owner_can_read_the_report_under_a_private_umask(tmp_path):
     env = _base_env(tmp_path)
     publish = tmp_path / "publish"
     env["INPUT_OUTPUT"] = str(publish)
@@ -475,23 +561,37 @@ def test_publish_files_are_readable_under_a_private_umask(tmp_path):
     finally:
         os.umask(previous)
     assert completed.returncode == 0, completed.stderr + completed.stdout
-    assert _mode(publish) == 0o755
-    assert _mode(publish / "runs") == 0o755
-    assert _mode(publish / "index.json") == 0o644
-    assert _mode(publish / ".nojekyll") == 0o644
+    run_id = livingproof_results.GOLDEN_RUN_ID
+    for path in (
+        publish,
+        publish / "runs",
+        publish / "runs" / run_id,
+        publish / "index.html",
+        publish / "index.json",
+        publish / ".nojekyll",
+    ):
+        assert os.access(path, os.R_OK), path
+    assert (publish / ".nojekyll").read_bytes() == b""
 
 
 def test_assemble_accepts_an_output_whose_name_starts_with_a_dash(tmp_path):
-    bin_dir, _capture = _fake_livingproof(tmp_path)
+    bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
     env["INPUT_OUTPUT"] = "-site"
-    (tmp_path / "livingproof-report-results").mkdir()
+    results = tmp_path / "livingproof-report-results"
+    results.mkdir()
     completed = _run("assemble", env, tmp_path)
     assert completed.returncode == 0, completed.stderr
-    publish = tmp_path / "-site"
-    assert (publish / ".nojekyll").read_bytes() == b""
-    assert _mode(publish) == 0o755
-    assert _mode(publish / ".nojekyll") == 0o644
+    assert _invocations(capture) == [
+        [
+            "report",
+            "assemble",
+            "--results-dir",
+            str(results),
+            "--output",
+            "-site",
+        ]
+    ]
 
 
 def test_readme_states_the_skeleton_and_what_is_planned():
@@ -510,16 +610,27 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "output" in text
     assert ".nojekyll" in text
     assert "RUNNER_TEMP" in text
-    assert "mktemp -d" in text
+    assert "mktemp" not in text
     assert "pull-requests: write" in text
     assert "Living-Proof-Labs/report-action@<ref>" in text
     assert "uses: ./" not in text
-    assert "exists and is not empty" in text
+    assert "uv tool install" in text
+    assert "astral-sh/setup-uv@" in text
+    assert 'echo "$HOME/.local/bin" >> "$GITHUB_PATH"' in text
+    assert "An empty output string is refused" in text
+    assert "A file is refused, and a symlink is refused." in text
+    assert "stray file" in text
+    assert "exists and is not empty" not in text
+    assert "publish copy" not in text.lower()
+    assert "until a release" not in text.lower()
     assert "https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23" in text
     assert "may allow" not in text
     assert "when uv is missing" not in text
     assert "whenever `Taskfile.yml` is present" in text
-    assert "may allow" not in RUN_SH.read_text(encoding="utf-8")
+    run_sh = RUN_SH.read_text(encoding="utf-8")
+    assert "may allow" not in run_sh
+    assert "mktemp" not in run_sh
+    assert "chmod" not in run_sh
 
 
 def test_exercise_workflow_checks_the_golden_publish_directory():
@@ -539,9 +650,27 @@ def test_exercise_workflow_checks_the_golden_publish_directory():
     assert "run.json" in exercise
     assert ".nojekyll" in exercise
     assert "GOLDEN_RUN_ID" in exercise
-    assert "livingproof-assemble." in exercise
+    assert "livingproof-assemble." not in exercise
     assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2" in exercise
     assert "required-jobs: verify, exercise, release-candidate" in text
     assert "needs: [verify, exercise, release-candidate]" in text
     release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     assert "actions: read" in _job(release, "verify")
+
+
+def test_bytecode_stays_untracked():
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "__pycache__/" in gitignore
+    assert "*.pyc" in gitignore
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    bad = [
+        name.decode()
+        for name in tracked.split(b"\0")
+        if name.endswith(b".pyc") or b"__pycache__/" in name
+    ]
+    assert bad == []

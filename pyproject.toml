@@ -9,8 +9,9 @@ dependencies = [
     # load TARGET [--workflow W] [--prefix P] --output DIR landed in 2.0.0.
     # 1.2.x load accepts only owner/repo#artifact_id and --output.
     "livingproof-results-github-actions>=2.0.0",
-    # 3.2.0 is the first PyPI release with `report assemble`. 3.0.2 and 3.1.0 have only serve.
-    "livingproof-reporter>=3.2.0",
+    # 3.3.0 writes an empty .nojekyll and replaces an output that already holds one.
+    # 3.2.0 is the first release with `report assemble`, but it refuses that output.
+    "livingproof-reporter>=3.3.0",
 ]
 
 [dependency-groups]

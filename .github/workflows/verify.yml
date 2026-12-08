@@ -67,15 +67,6 @@ jobs:
           run_id="$(python -c 'import livingproof_results; print(livingproof_results.GOLDEN_RUN_ID)')"
           test -n "$run_id"
           test -s "$PUBLISH/runs/$run_id/run.json"
-          found=0
-          for dir in "$RUNNER_TEMP"/livingproof-assemble.*; do
-            test -d "$dir" || continue
-            found=1
-            test ! -e "$dir/.nojekyll"
-            test -s "$dir/index.html"
-            test "$dir" != "$PUBLISH"
-          done
-          test "$found" = 1
   release-candidate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:

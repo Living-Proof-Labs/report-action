@@ -25,13 +25,15 @@ The action calls `livingproof` on `PATH`. It does not install uv or these packag
 
 - `livingproof` (the `livingproof.commands` dispatcher; 4.0.0 or newer)
 - `livingproof-results-github-actions` (`load` with `--workflow`, `--prefix`, and `--output`; 2.0.0 or newer)
-- `livingproof-reporter` (`report assemble`; 3.2.0 or newer)
+- `livingproof-reporter` (`report assemble`, which writes `.nojekyll`; 3.3.0 or newer)
 
 `>=` floors in `pyproject.toml` are those minimums. `uv.lock` is the only file that moves when a newer release is resolved.
 
 This repository's verify workflow installs uv with the pinned `astral-sh/setup-uv` action whenever `Taskfile.yml` is present, then runs `task setup` and `task verify`.
 
 ## Usage
+
+The action calls `livingproof` on `PATH`. This job installs the packages at those floors, then puts that `livingproof` on `PATH` for the action step.
 
 ```yaml
 permissions:
@@ -41,6 +43,14 @@ jobs:
   report:
     runs-on: ubuntu-24.04
     steps:
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Install livingproof
+        run: |
+          uv tool install \
+            --with 'livingproof-results-github-actions>=2.0.0' \
+            --with 'livingproof-reporter>=3.3.0' \
+            'livingproof>=4.0.0'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: Living-Proof-Labs/report-action@<ref>
         with:
           target: owner/repo#artifact_id
@@ -49,15 +59,13 @@ jobs:
           output: report
 ```
 
-`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder. It must be missing or an empty directory. An output that exists and is not empty is refused, and that directory is left unchanged.
+`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
 
 The uploaded artifact is named `livingproof-report-<run id>-<run attempt>`. Hidden files are included so `.nojekyll` is in the artifact.
 
-## Fresh assemble folder and publish folder
+## Assemble
 
-Reporter 3.2.0 refuses an `--output` that is not empty and is not a conforming previous assemble. A folder that already holds an assemble plus `.nojekyll` is refused ([livingproof-reporter#17](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/17)). [livingproof-reporter#23](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23) (issue 19) is Met and merged: assemble writes `.nojekyll` there. This action still copies into a separate publish folder. That copy will be dropped in a follow-up once a release that includes pull request 23 is out.
-
-`run.sh` assembles into a new empty directory under `$RUNNER_TEMP` (`mktemp -d`). It copies that tree into `output` only when `output` is missing or empty, adds an empty `.nojekyll` there, and sets normal readable permissions. The upload step uploads that folder. Assemble is never pointed at the publish folder. An output that already has files is refused before assemble or copy, so stale files are not published.
+`run.sh` runs `livingproof report assemble` with `--output` set to the publish folder. Pull stores the results folder under `$RUNNER_TEMP`. [livingproof-reporter 3.3.0](https://github.com/Living-Proof-Labs/livingproof-reporter/releases/tag/v3.3.0) writes the viewer, the saved runs, and an empty `.nojekyll` ([livingproof-reporter#23](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23)). Assemble refuses a publish folder that holds a stray file and leaves those bytes unchanged, so the artifact does not pick up stale files.
 
 ## Relationships
 

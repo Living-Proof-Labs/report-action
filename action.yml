@@ -23,9 +23,8 @@ inputs:
     default: ""
   output:
     description: >-
-      Publish folder. Assemble writes a fresh empty directory, then this
-      folder receives that tree plus an empty .nojekyll. The artifact is
-      this folder.
+      Publish folder. livingproof report assemble writes this directory,
+      including an empty .nojekyll. The artifact is this folder.
     required: true
 
 runs:
