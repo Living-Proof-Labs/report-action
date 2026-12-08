@@ -19,6 +19,7 @@ ACTION = ROOT / "action.yml"
 README = ROOT / "README.md"
 VERIFY_WORKFLOW = ROOT / ".github" / "workflows" / "verify.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+MANUAL_WORKFLOW = ROOT / ".github" / "workflows" / "manual.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 
 # Same surfaces verify-action refuses. contents: write on the release job is
@@ -332,34 +333,70 @@ def _job_permissions(job: str) -> object:
     return found[0]
 
 
-def _reporting_writes(value: object, *, allow_pages: bool = False) -> list[str]:
-    """Reporting writes and write-all granted by one permissions value.
+def _is_release_deploy_docs(path: Path, name: str) -> bool:
+    """The one job that may publish the manual: release.yml's deploy-docs."""
+    return path == RELEASE_WORKFLOW and name == "deploy-docs"
 
-    ``pages: write`` is allowed only on the deploy-docs block. The exact
-    mapping check is what rejects any other change to that block.
+
+def _pages_and_id_token_allowed(path: Path, name: str) -> bool:
+    """pages: write and id-token: write are that one job's grants, not the name."""
+    return _is_release_deploy_docs(path, name)
+
+
+def _reporting_writes(
+    value: object, *, allow_pages: bool = False, allow_id_token: bool = False
+) -> list[str]:
+    """Reporting writes, id-token: write, and write-all on one permissions value.
+
+    ``pages: write`` and ``id-token: write`` are allowed only for release.yml's
+    deploy-docs job. The exact mapping check rejects any other change there.
     """
     if value == "write-all":
         return ["write-all"]
     if not isinstance(value, dict):
         return []
-    return [
-        f"{key}: write"
-        for key, item in value.items()
-        if key in _REPORTING_WRITE_KEYS and item == "write" and not (allow_pages and key == "pages")
-    ]
+    problems: list[str] = []
+    for key, item in value.items():
+        if item != "write":
+            continue
+        if key == "pages" and allow_pages:
+            continue
+        if key == "id-token" and allow_id_token:
+            continue
+        if key in _REPORTING_WRITE_KEYS or key == "id-token":
+            problems.append(f"{key}: write")
+    return problems
 
 
-def _permission_problems(text: str) -> list[str]:
+def _permission_problems(text: str, path: Path) -> list[str]:
     """Reporting writes in the parsed top-level and job permissions.
 
-    The deploy-docs job may grant ``pages: write``. Any other reporting write
-    there, and every reporting write elsewhere, is a problem. ``write-all`` is
-    refused as a string or as the whole permissions value.
+    Top-level permissions are refused in every file, including release.yml.
+    Only ``.github/workflows/release.yml`` job ``deploy-docs`` may grant
+    ``pages: write`` and ``id-token: write``, and only as the exact mapping.
+    ``write-all`` is refused as a string or as the whole permissions value.
     """
     problems: list[str] = []
     for name, value in _permissions_entries(text):
-        problems.extend(_reporting_writes(value, allow_pages=name == "deploy-docs"))
+        if name == "workflow":
+            problems.extend(_reporting_writes(value))
+            continue
+        if _is_release_deploy_docs(path, name) and value != _DEPLOY_DOCS_PERMISSIONS:
+            problems.append("deploy-docs permissions are not the manual deploy mapping")
+        allowed = _pages_and_id_token_allowed(path, name)
+        problems.extend(_reporting_writes(value, allow_pages=allowed, allow_id_token=allowed))
     return problems
+
+
+def _reporting_text(path: Path, text: str) -> str:
+    """Drop release.yml deploy-docs's known summary line and literal pages line.
+
+    The same lines in any other file, including a job named deploy-docs, stay
+    visible to the reporting scan.
+    """
+    if path == RELEASE_WORKFLOW and re.search(r"(?m)^  deploy-docs:\s*$", text):
+        return _without_deploy_docs_allowance(text)
+    return text
 
 
 def _without_deploy_docs_allowance(text: str) -> str:
@@ -386,9 +423,8 @@ def test_action_and_workflows_do_not_report():
         # the one block allowed to grant pages: write, and only as the exact
         # mapping checked below. The text scan still sees reporting steps.
         if path.suffix == ".yml":
-            assert _permission_problems(text) == [], path
-        if path == RELEASE_WORKFLOW:
-            text = _without_deploy_docs_allowance(text)
+            assert _permission_problems(text, path) == [], path
+        text = _reporting_text(path, text)
         for pattern in _reporting_hits(text):
             hits.append(f"{path.relative_to(ROOT)} matches {pattern}")
     assert hits == []
@@ -403,7 +439,7 @@ def test_action_and_workflows_do_not_report():
     assert _job_permissions(job) == _DEPLOY_DOCS_PERMISSIONS
     summary_lines = [line.strip() for line in job.splitlines() if "GITHUB_STEP_SUMMARY" in line]
     assert summary_lines == [_STALE_DEPLOY_SUMMARY]
-    assert _reporting_hits(_without_deploy_docs_allowance(release)) == []
+    assert _reporting_hits(_reporting_text(RELEASE_WORKFLOW, release)) == []
     for permission in ("pull-requests: write", "checks: write", "issues: write"):
         mutated_job = job.replace(
             "      pages: write\n",
@@ -411,7 +447,7 @@ def test_action_and_workflows_do_not_report():
             1,
         )
         mutated = release.replace(job, mutated_job, 1)
-        found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+        found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
         assert permission.split(":", 1)[0] in " ".join(found), (permission, found)
     for snippet, token in (
         ("      - uses: actions/github-script@000\n", "github-script"),
@@ -419,7 +455,7 @@ def test_action_and_workflows_do_not_report():
     ):
         mutated_job = job.replace("    steps:\n", f"    steps:\n{snippet}", 1)
         mutated = release.replace(job, mutated_job, 1)
-        found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+        found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
         assert any(token in hit for hit in found), (token, found)
 
 
@@ -467,7 +503,7 @@ def test_deploy_docs_rejects_an_added_step_summary():
         1,
     )
     mutated = release.replace(job, mutated_job, 1)
-    found = _reporting_hits(_without_deploy_docs_allowance(mutated))
+    found = _reporting_hits(_reporting_text(RELEASE_WORKFLOW, mutated))
     assert _STEP_SUMMARY.pattern in found, found
 
 
@@ -502,7 +538,8 @@ def _with_write_all(where: str) -> str:
 
 @pytest.mark.parametrize("where", ["workflow-top", "build-manual", "exercise-quoted"])
 def test_write_all_is_refused(where: str):
-    assert "write-all" in _permission_problems(_with_write_all(where))
+    path = VERIFY_WORKFLOW if where == "exercise-quoted" else RELEASE_WORKFLOW
+    assert "write-all" in _permission_problems(_with_write_all(where), path)
 
 
 def _release_job(name: str) -> str:
@@ -568,7 +605,7 @@ def test_yaml_permissions_refuse_quoted_and_commented_writes(
         job = _job(release, source)
         assert old in job
         mutated = release.replace(job, job.replace(old, new, 1), 1)
-    assert grant in _permission_problems(mutated)
+    assert grant in _permission_problems(mutated, RELEASE_WORKFLOW)
 
 
 _PERMISSION_KEYS = {
@@ -609,10 +646,10 @@ def test_permissions_key_spellings_are_refused(spelling: str, scope: str, grant:
         value = document["jobs"]["verify"]["permissions"]
     if grant == "write-all":
         assert value == "write-all"
-        assert "write-all" in _permission_problems(text)
+        assert "write-all" in _permission_problems(text, VERIFY_WORKFLOW)
     else:
         assert value["pull-requests"] == "write"
-        assert "pull-requests: write" in _permission_problems(text)
+        assert "pull-requests: write" in _permission_problems(text, VERIFY_WORKFLOW)
 
 
 def test_bare_on_does_not_hide_jobs_or_permissions():
@@ -622,7 +659,63 @@ def test_bare_on_does_not_hide_jobs_or_permissions():
     assert isinstance(document[True], dict)
     assert document["permissions"] == {"contents": "read"}
     assert "verify" in document["jobs"]
-    assert _permission_problems(VERIFY_WORKFLOW.read_text(encoding="utf-8")) == []
+    assert _permission_problems(VERIFY_WORKFLOW.read_text(encoding="utf-8"), VERIFY_WORKFLOW) == []
+
+
+def _with_scoped_grant(where: str, grant_line: str) -> tuple[str, Path]:
+    if where == "verify-job":
+        text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+        if not text.endswith("\n"):
+            text += "\n"
+        text += f"  deploy-docs:\n    runs-on: ubuntu-24.04\n    permissions:\n      {grant_line}\n"
+        return text, VERIFY_WORKFLOW
+    if where == "manual-job":
+        text = MANUAL_WORKFLOW.read_text(encoding="utf-8")
+        text = text.replace("  manual:\n", "  deploy-docs:\n", 1)
+        old = "    permissions:\n      contents: read\n"
+        assert old in text
+        text = text.replace(old, f"    permissions:\n      contents: read\n      {grant_line}\n", 1)
+        return text, MANUAL_WORKFLOW
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    old = "    permissions:\n      contents: read\n    outputs:\n"
+    assert old in release
+    text = release.replace(
+        old, f"    permissions:\n      contents: read\n      {grant_line}\n    outputs:\n", 1
+    )
+    return text, RELEASE_WORKFLOW
+
+
+@pytest.mark.parametrize(
+    ("where", "grant_line", "grant"),
+    [
+        ("verify-job", "pages: 'write'", "pages: write"),
+        ("manual-job", 'pages: "write"', "pages: write"),
+        ("build-manual", "pages: 'write'", "pages: write"),
+        ("verify-job", "id-token: 'write'", "id-token: write"),
+        ("manual-job", 'id-token: "write"', "id-token: write"),
+        ("build-manual", "id-token: 'write'", "id-token: write"),
+    ],
+)
+def test_pages_and_id_token_writes_stay_on_release_deploy_docs(
+    where: str, grant_line: str, grant: str
+):
+    text, path = _with_scoped_grant(where, grant_line)
+    assert grant in _permission_problems(text, path)
+
+
+def test_step_summary_outside_release_deploy_docs_is_refused():
+    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    if not text.endswith("\n"):
+        text += "\n"
+    text += (
+        "  deploy-docs:\n"
+        "    runs-on: ubuntu-24.04\n"
+        "    steps:\n"
+        "      - run: |\n"
+        f"          {_STALE_DEPLOY_SUMMARY}\n"
+    )
+    scanned = _reporting_text(VERIFY_WORKFLOW, text)
+    assert _STEP_SUMMARY.pattern in _reporting_hits(scanned)
 
 
 def test_deploy_docs_exact_mapping_rejects_contents_write():
