@@ -1,0 +1,32 @@
+[project]
+name = "report-action"
+version = "0.0.0"
+description = "Thin GitHub Action that pulls saved runs, assembles the static viewer, and uploads it."
+requires-python = ">=3.12"
+dependencies = [
+    # 4.0.0 is the first release that loads the livingproof.commands entry-point group.
+    "livingproof>=4.0.0",
+    # load TARGET [--workflow W] [--prefix P] --output DIR landed in 2.0.0.
+    # 1.2.x load accepts only owner/repo#artifact_id and --output.
+    "livingproof-results-github-actions>=2.0.0",
+    # 3.2.0 is the first PyPI release with `report assemble`. 3.0.2 and 3.1.0 have only serve.
+    "livingproof-reporter>=3.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+    "ruff>=0.14.2",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["tests"]
