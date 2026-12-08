@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
+# Adapted from collaboration-guidelines v9.21.3 templates/python/Taskfile.yml.
 version: "3"
 
 tasks:
   setup:
-    desc: Placeholder setup
+    desc: Sync locked dependencies into the project environment
     cmds:
-      - 'true'
+      - uv sync --locked --no-python-downloads
   check:
-    desc: Placeholder check
+    desc: Check Python with locked Ruff
     cmds:
-      - 'true'
+      - uv run --locked --no-sync --no-python-downloads ruff check .
+      - uv run --locked --no-sync --no-python-downloads ruff format --check .
   test:
-    desc: Test repository manual presence
+    desc: Run locked pytest and the repository manual presence test
     cmds:
+      - uv run --locked --no-sync --no-python-downloads python -c "import os; os.makedirs('artifacts', exist_ok=True)"
+      - uv run --locked --no-sync --no-python-downloads pytest --junitxml=artifacts/tests.xml {{.CLI_ARGS}}
       - node --test tests/manual-present.test.mjs
   verify:
     desc: Run checks and tests

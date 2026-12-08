@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Report
+description: >-
+  Pull saved Living Proof runs, assemble the static viewer, and upload
+  the publish folder. Do not rerun verification or post to pull requests.
+
+inputs:
+  target:
+    description: >-
+      load TARGET. owner/repo#artifact_id, or owner/repo when workflow is set.
+    required: true
+  workflow:
+    description: >-
+      Workflow name, filename, or ID when target is owner/repo.
+      Empty skips the flag.
+    required: false
+    default: ""
+  prefix:
+    description: >-
+      Artifact name prefix when loading the latest run of workflow.
+      Empty skips the flag.
+    required: false
+    default: ""
+  output:
+    description: >-
+      Publish folder. Assemble writes a fresh empty directory, then this
+      folder receives that tree plus an empty .nojekyll. The artifact is
+      this folder.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Pull saved runs
+      id: pull
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_WORKFLOW: ${{ inputs.workflow }}
+        INPUT_PREFIX: ${{ inputs.prefix }}
+      run: bash "${{ github.action_path }}/run.sh" pull
+
+    - name: Assemble the report
+      id: assemble
+      shell: bash
+      env:
+        INPUT_OUTPUT: ${{ inputs.output }}
+      run: bash "${{ github.action_path }}/run.sh" assemble
+
+    - name: Upload the report
+      id: upload
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: livingproof-report-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ inputs.output }}
+        include-hidden-files: true
+        if-no-files-found: error
