@@ -1,0 +1,405 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Guards for the thin report action. Each test fails when its guard is removed."""
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import livingproof_results
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_SH = ROOT / "run.sh"
+ACTION = ROOT / "action.yml"
+README = ROOT / "README.md"
+VERIFY_WORKFLOW = ROOT / ".github" / "workflows" / "verify.yml"
+RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+PYPROJECT = ROOT / "pyproject.toml"
+
+# Same surfaces verify-action refuses. contents: write on the release job is
+# the semantic-release workflow and is not in this list.
+REPORTING = (
+    re.compile(r"pull-requests:\s*write"),
+    re.compile(r"checks:\s*write"),
+    re.compile(r"pages:\s*write"),
+    re.compile(r"issues:\s*write"),
+    re.compile(r"GITHUB_STEP_SUMMARY"),
+    re.compile(r"createComment"),
+    re.compile(r"createReviewComment"),
+    re.compile(r"actions/github-script"),
+    re.compile(r"peter-evans/create-or-update-comment"),
+    re.compile(r"marocchino/sticky-pull-request-comment"),
+    re.compile(r"peaceiris/actions-gh-pages"),
+    re.compile(r"upload-pages-artifact"),
+    re.compile(r"dorny/test-reporter"),
+    re.compile(r"github\.rest\.issues"),
+    re.compile(r"github\.rest\.pulls"),
+    re.compile(r"github\.rest\.checks"),
+)
+
+# Stripped run.sh lines. Assemble's --output is the fresh directory, and the
+# only extra commands are the copy into the publish folder plus .nojekyll.
+RUN_SH_LINES = [
+    "set -euo pipefail",
+    'mode="${1:?usage: run.sh pull|assemble}"',
+    'tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"',
+    'results_dir="$tmp/livingproof-report-results"',
+    'case "$mode" in',
+    "pull)",
+    'args=(results-github-actions load "$INPUT_TARGET")',
+    'if [[ -n "${INPUT_WORKFLOW:-}" ]]; then',
+    'args+=(--workflow "$INPUT_WORKFLOW")',
+    "fi",
+    'if [[ -n "${INPUT_PREFIX:-}" ]]; then',
+    'args+=(--prefix "$INPUT_PREFIX")',
+    "fi",
+    'args+=(--output "$results_dir")',
+    'livingproof "${args[@]}"',
+    ";;",
+    "assemble)",
+    'assemble_dir="$(mktemp -d "$tmp/livingproof-assemble.XXXXXX")"',
+    'livingproof report assemble --results-dir "$results_dir" --output "$assemble_dir"',
+    'mkdir -p "$INPUT_OUTPUT"',
+    'cp -a "$assemble_dir"/. "$INPUT_OUTPUT"/',
+    ': > "$INPUT_OUTPUT/.nojekyll"',
+    ";;",
+    "*)",
+    "printf 'usage: run.sh pull|assemble\\n' >&2",
+    "exit 2",
+    ";;",
+    "esac",
+]
+
+ALLOWED_RUNS = {
+    'bash "${{ github.action_path }}/run.sh" pull',
+    'bash "${{ github.action_path }}/run.sh" assemble',
+}
+
+
+def _workflows() -> list[Path]:
+    return sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+
+
+def _code_lines(path: Path) -> list[str]:
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            lines.append(stripped)
+    return lines
+
+
+def _action_steps(text: str) -> list[tuple[str, str]]:
+    """Return (header, body) for each item under runs.steps."""
+    lines = text.splitlines()
+    start = lines.index("  steps:")
+    steps: list[tuple[str, str]] = []
+    header = ""
+    body: list[str] = []
+    seen = False
+    for line in lines[start + 1 :]:
+        if line.startswith("    - "):
+            if seen:
+                steps.append((header, "\n".join(body)))
+            header = line.removeprefix("    - ").strip()
+            body = []
+            seen = True
+            continue
+        if not seen:
+            continue
+        if line.startswith("      ") or line.strip() == "":
+            body.append(line)
+            continue
+        break
+    if seen:
+        steps.append((header, "\n".join(body)))
+    return steps
+
+
+def _step_name(header: str, body: str) -> str:
+    if header.startswith("name:"):
+        return header.split(":", 1)[1].strip()
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("name:"):
+            return stripped.split(":", 1)[1].strip()
+    raise AssertionError(f"step has no name: {header}")
+
+
+def _step_run(body: str) -> str | None:
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("run:"):
+            return stripped.split(":", 1)[1].strip()
+    return None
+
+
+def _job(workflow_text: str, name: str) -> str:
+    """Return one job body, from its key through the line before the next job."""
+    lines = workflow_text.splitlines(keepends=True)
+    header = f"  {name}:"
+    start = next((i for i, line in enumerate(lines) if line.startswith(header)), None)
+    if start is None:
+        raise AssertionError(f"job {name} is missing")
+    end = start + 1
+    while end < len(lines) and not re.match(r"^  [A-Za-z0-9_-]+:\s*(?:#.*)?$", lines[end]):
+        end += 1
+    return "".join(lines[start:end])
+
+
+def _fake_livingproof(tmp_path: Path) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "args"
+    (bin_dir / "livingproof").write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
+        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "livingproof").chmod(0o755)
+    return bin_dir, capture
+
+
+def _invocations(capture: Path) -> list[list[str]]:
+    blocks = capture.read_text(encoding="utf-8").split("---\n")
+    return [block.splitlines() for block in blocks if block.strip()]
+
+
+def _base_env(tmp_path: Path, bin_dir: Path | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    for name in ("INPUT_TARGET", "INPUT_WORKFLOW", "INPUT_PREFIX", "INPUT_OUTPUT", "GH_TOKEN"):
+        env.pop(name, None)
+    env["RUNNER_TEMP"] = str(tmp_path)
+    if bin_dir is not None:
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["CAPTURE_ARGS"] = str(tmp_path / "args")
+    return env
+
+
+def _run(mode: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(RUN_SH), mode],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=cwd,
+    )
+
+
+def test_action_steps_are_pull_assemble_upload():
+    steps = _action_steps(ACTION.read_text(encoding="utf-8"))
+    assert [_step_name(header, body) for header, body in steps] == [
+        "Pull saved runs",
+        "Assemble the report",
+        "Upload the report",
+    ]
+    pull_header, pull_body = steps[0]
+    assemble_header, assemble_body = steps[1]
+    _upload_header, upload_body = steps[2]
+    assert pull_header.startswith("name:")
+    assert assemble_header.startswith("name:")
+    assert _step_run(pull_body) == 'bash "${{ github.action_path }}/run.sh" pull'
+    assert _step_run(assemble_body) == 'bash "${{ github.action_path }}/run.sh" assemble'
+    assert _step_run(upload_body) is None
+    assert "GH_TOKEN: ${{ github.token }}" in pull_body
+    assert "INPUT_TARGET: ${{ inputs.target }}" in pull_body
+    assert "INPUT_WORKFLOW: ${{ inputs.workflow }}" in pull_body
+    assert "INPUT_PREFIX: ${{ inputs.prefix }}" in pull_body
+    assert "INPUT_OUTPUT: ${{ inputs.output }}" in assemble_body
+    assert (
+        "uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
+        in upload_body
+    )
+    assert "path: ${{ inputs.output }}" in upload_body
+    assert "include-hidden-files: true" in upload_body
+
+
+def test_action_run_scripts_stay_within_allowed_commands():
+    text = ACTION.read_text(encoding="utf-8")
+    runs = []
+    for _header, body in _action_steps(text):
+        run = _step_run(body)
+        if run is not None:
+            runs.append(run)
+            assert "${{ inputs." not in run
+            assert "${{ github.token }}" not in run
+    assert runs == [
+        'bash "${{ github.action_path }}/run.sh" pull',
+        'bash "${{ github.action_path }}/run.sh" assemble',
+    ]
+    assert set(runs) == ALLOWED_RUNS
+    assert _code_lines(RUN_SH) == RUN_SH_LINES
+
+
+def test_action_never_calls_the_verifier():
+    surfaces = [ACTION, RUN_SH, *_workflows()]
+    hits = [str(path.relative_to(ROOT)) for path in surfaces if "verifier" in path.read_text()]
+    assert hits == []
+
+
+def test_action_and_workflows_do_not_report():
+    surfaces = [ACTION, RUN_SH, *_workflows()]
+    hits = []
+    for path in surfaces:
+        text = path.read_text(encoding="utf-8")
+        for pattern in REPORTING:
+            if pattern.search(text):
+                hits.append(f"{path.relative_to(ROOT)} matches {pattern.pattern}")
+    assert hits == []
+    exercise = _job(VERIFY_WORKFLOW.read_text(encoding="utf-8"), "exercise")
+    assert "pull-requests: write" not in exercise
+    assert "contents: read" in exercise
+    assert "actions: read" in exercise
+    assert "write" not in exercise
+
+
+def test_dependency_floors_are_minimums():
+    """Floors state true minimums. The locked version is not asserted."""
+    deps = PYPROJECT.read_text(encoding="utf-8").split("[dependency-groups]", 1)[0]
+    assert "livingproof>=4.0.0" in deps
+    assert "livingproof-results-github-actions>=2.0.0" in deps
+    assert "livingproof-reporter>=3.2.0" in deps
+    assert "==" not in deps
+
+
+def test_run_sh_forwards_load_and_optional_flags(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_WORKFLOW"] = "verify.yml"
+    env["INPUT_PREFIX"] = "golden-results"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action#15",
+            "--workflow",
+            "verify.yml",
+            "--prefix",
+            "golden-results",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+    capture.unlink()
+    env["INPUT_WORKFLOW"] = ""
+    env["INPUT_PREFIX"] = ""
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action#15",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_assemble_always_targets_a_fresh_empty_directory(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    publish = tmp_path / "publish"
+    env["INPUT_OUTPUT"] = str(publish)
+    results = tmp_path / "livingproof-report-results"
+    results.mkdir()
+    outputs: list[Path] = []
+    for _ in range(2):
+        completed = _run("assemble", env, tmp_path)
+        assert completed.returncode == 0, completed.stderr
+        invocation = _invocations(capture)[-1]
+        assert invocation[:4] == [
+            "report",
+            "assemble",
+            "--results-dir",
+            str(results),
+        ]
+        assert invocation[4] == "--output"
+        output = Path(invocation[5])
+        assert output != publish
+        assert output.is_dir()
+        assert list(output.iterdir()) == []
+        assert output.name.startswith("livingproof-assemble.")
+        assert not (output / ".nojekyll").exists()
+        outputs.append(output)
+    assert outputs[0] != outputs[1]
+    assert (publish / ".nojekyll").is_file()
+    assert (publish / ".nojekyll").read_bytes() == b""
+    assert list(tmp_path.rglob(".nojekyll")) == [publish / ".nojekyll"]
+
+
+def test_golden_assemble_twice_succeeds(tmp_path):
+    env = _base_env(tmp_path)
+    publish = tmp_path / "publish"
+    env["INPUT_OUTPUT"] = str(publish)
+    livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
+    for _ in range(2):
+        completed = _run("assemble", env, tmp_path)
+        assert completed.returncode == 0, completed.stderr + completed.stdout
+    run_id = livingproof_results.GOLDEN_RUN_ID
+    assert (publish / "index.html").is_file()
+    assert (publish / "index.json").is_file()
+    assert (publish / "runs" / run_id / "run.json").is_file()
+    assert (publish / ".nojekyll").read_bytes() == b""
+    index = json.loads((publish / "index.json").read_text(encoding="utf-8"))
+    assert run_id in [entry["id"] for entry in index["runs"]]
+    assemble_dirs = sorted(tmp_path.glob("livingproof-assemble.*"))
+    assert len(assemble_dirs) == 2
+    for directory in assemble_dirs:
+        assert directory.resolve() != publish.resolve()
+        assert (directory / "index.html").is_file()
+        assert (directory / "runs" / run_id / "run.json").is_file()
+        assert not (directory / ".nojekyll").exists()
+    assert list(tmp_path.rglob(".nojekyll")) == [publish / ".nojekyll"]
+
+
+def test_readme_states_the_skeleton_and_what_is_planned():
+    text = README.read_text(encoding="utf-8")
+    assert "livingproof results-github-actions load" in text
+    assert "livingproof report assemble" in text
+    assert "actions/upload-artifact" in text
+    assert "Pages deploy" in text
+    assert "schedule" in text.lower()
+    assert "actions: read" in text
+    assert "GH_TOKEN" in text
+    assert "github.token" in text
+    assert "target" in text
+    assert "workflow" in text
+    assert "prefix" in text
+    assert "output" in text
+    assert ".nojekyll" in text
+    assert "RUNNER_TEMP" in text
+    assert "mktemp -d" in text
+    assert "pull-requests: write" in text
+
+
+def test_exercise_workflow_checks_the_golden_publish_directory():
+    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
+    exercise = _job(text, "exercise")
+    assert "contents: read" in exercise
+    assert "actions: read" in exercise
+    assert "write" not in exercise
+    assert "copy_golden" in exercise
+    assert re.search(
+        r"uses: Living-Proof-Labs/livingproof-results-github-actions@[0-9a-f]{40}",
+        exercise,
+    )
+    assert "uses: ./" in exercise
+    assert "index.html" in exercise
+    assert "index.json" in exercise
+    assert "run.json" in exercise
+    assert ".nojekyll" in exercise
+    assert "GOLDEN_RUN_ID" in exercise
+    assert "livingproof-assemble." in exercise
+    assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2" in exercise
+    assert "required-jobs: verify, exercise, release-candidate" in text
+    assert "needs: [verify, exercise, release-candidate]" in text
+    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+    assert "actions: read" in _job(release, "verify")
