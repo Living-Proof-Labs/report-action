@@ -9,6 +9,9 @@ dependencies = [
     # load TARGET [--workflow W] [--prefix P] --output DIR landed in 2.0.0.
     # 1.2.x load accepts only owner/repo#artifact_id and --output.
     "livingproof-results-github-actions>=2.0.0",
+    # copy_golden stores provenance.robot as an object with a name.
+    # Older copies store the string fixture-bot, which stage rejects.
+    "livingproof-results>=2.5.0",
     # 3.3.0 writes an empty .nojekyll and replaces an output that already holds one.
     # 3.2.0 is the first release with `report assemble`, but it refuses that output.
     "livingproof-reporter>=3.3.0",

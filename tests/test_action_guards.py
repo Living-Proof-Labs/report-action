@@ -101,9 +101,11 @@ ALLOWED_RUNS = {
 }
 _FLOORED = (
     "livingproof",
+    "livingproof-results",
     "livingproof-results-github-actions",
     "livingproof-reporter",
 )
+_ROBOT_NAME = re.compile(r"^[a-z][a-z0-9-]*$")
 _REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -684,6 +686,24 @@ def test_assemble_targets_the_caller_output(tmp_path):
         ]
     ]
     assert list(tmp_path.glob("livingproof-assemble.*")) == []
+
+
+def _assert_robot_object(robot: object) -> None:
+    """provenance.robot is an object with a required name, not a string."""
+    assert isinstance(robot, dict)
+    assert _ROBOT_NAME.fullmatch(robot["name"])
+    if "distribution" in robot:
+        assert isinstance(robot["distribution"], str) and robot["distribution"]
+
+
+def test_golden_provenance_robot_is_an_object(tmp_path):
+    dest = tmp_path / "golden"
+    livingproof_results.copy_golden(dest)
+    run_files = sorted((dest / "runs").glob("*/run.json"))
+    assert run_files
+    for run_file in run_files:
+        document = json.loads(run_file.read_text(encoding="utf-8"))
+        _assert_robot_object(document["provenance"]["robot"])
 
 
 def test_assemble_writes_the_golden_report_into_empty_and_missing_outputs(tmp_path):
