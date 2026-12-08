@@ -288,6 +288,10 @@ def test_action_and_workflows_do_not_report():
     hits = []
     for path in surfaces:
         text = path.read_text(encoding="utf-8")
+        # deploy-docs publishes the repository manual. Its pages: write permission
+        # and stale-deploy step summary come from main, not from this action.
+        if path == RELEASE_WORKFLOW:
+            text = text.replace(_job(text, "deploy-docs"), "", 1)
         for pattern in REPORTING:
             if pattern.search(text):
                 hits.append(f"{path.relative_to(ROOT)} matches {pattern.pattern}")

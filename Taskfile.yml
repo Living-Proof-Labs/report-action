@@ -13,12 +13,26 @@ tasks:
       - uv run --locked --no-sync --no-python-downloads ruff check .
       - uv run --locked --no-sync --no-python-downloads ruff format --check .
   test:
-    desc: Run locked pytest
+    desc: Run locked pytest and the repository manual presence test
     cmds:
       - uv run --locked --no-sync --no-python-downloads python -c "import os; os.makedirs('artifacts', exist_ok=True)"
       - uv run --locked --no-sync --no-python-downloads pytest --junitxml=artifacts/tests.xml {{.CLI_ARGS}}
+      - node --test tests/manual-present.test.mjs
   verify:
     desc: Run checks and tests
     cmds:
       - task: check
       - task: test
+  manual:setup:
+    desc: Install hash-locked manual tools in an isolated environment
+    cmds:
+      - uv venv --python 3.12 .venv-docs
+      - uv pip sync --python .venv-docs/bin/python --require-hashes tools/manual/requirements.lock
+  manual:build:
+    desc: Build the repository manual
+    cmds:
+      - .venv-docs/bin/python tools/manual/build.py
+  manual:verify:
+    desc: Verify the built repository manual
+    cmds:
+      - .venv-docs/bin/python -m pytest tools/manual/tests -q --junitxml=artifacts/manual/tests.xml
