@@ -2,9 +2,25 @@
 
 Publishes reports from stored verification results.
 
-Start with the [repository overview](../README.md) for current scope and usage.
-This manual is a boilerplate scaffold; detailed guides and generated references
-will be added as the repository matures.
+## Scope
+
+Publish the static viewer and refresh the index from already saved results. Run on
+demand or on a schedule; never rerun verification.
+
+## Current limits
+
+- This repository is a thin skeleton. It pulls saved runs, assembles the static
+  directory, and uploads that directory as a workflow artifact.
+- Pages deploy and a schedule are planned and not in this skeleton.
+- The action calls `livingproof` on `PATH`; it does not install uv or the packages.
+
+## First useful action
+
+Copy the workflow example on [Inputs and outputs](../inputs.md) into a job with
+`contents: read` and `actions: read`, and set `target` to a saved run artifact. The
+permissions and folder rules are on [Contracts](../contracts.md).
 
 - [Documentation home](https://docs.livingprooflabs.com/)
+- [Repository overview](../README.md)
 - [Contribute](contribute.md)
+- [Help](../help.md)

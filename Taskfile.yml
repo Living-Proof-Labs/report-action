@@ -13,11 +13,10 @@ tasks:
       - uv run --locked --no-sync --no-python-downloads ruff check .
       - uv run --locked --no-sync --no-python-downloads ruff format --check .
   test:
-    desc: Run locked pytest and the repository manual presence test
+    desc: Run locked pytest
     cmds:
       - uv run --locked --no-sync --no-python-downloads python -c "import os; os.makedirs('artifacts', exist_ok=True)"
       - uv run --locked --no-sync --no-python-downloads pytest --junitxml=artifacts/tests.xml {{.CLI_ARGS}}
-      - node --test tests/manual-present.test.mjs
   verify:
     desc: Run checks and tests
     cmds:

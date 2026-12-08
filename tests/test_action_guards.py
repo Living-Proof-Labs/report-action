@@ -1055,8 +1055,8 @@ def test_exercise_workflow_checks_the_golden_publish_directory():
     assert "GOLDEN_RUN_ID" in exercise
     assert "livingproof-assemble." not in exercise
     assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2" in exercise
-    assert "required-jobs: verify, exercise, release-candidate" in text
-    assert "needs: [verify, exercise, release-candidate]" in text
+    assert "required-jobs: verify, exercise, manual, release-candidate" in text
+    assert "needs: [verify, exercise, manual, release-candidate]" in text
     release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     assert "actions: read" in _job(release, "verify")
 

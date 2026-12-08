@@ -1,0 +1,42 @@
+{
+  "repository": "report-action",
+  "title": "Report Action",
+  "kind": "action",
+  "action": "action.yml",
+  "contract_sections": [
+    "Permissions",
+    "Assemble"
+  ],
+  "example_sections": [
+    "Usage"
+  ],
+  "contract_see_also": [
+    {
+      "title": "Living Proof Reporter",
+      "url": "https://docs.livingprooflabs.com/livingproof-reporter/",
+      "scope": "owns `livingproof report assemble` and the publish folder it writes."
+    },
+    {
+      "title": "GitHub Actions results storage",
+      "url": "https://docs.livingprooflabs.com/livingproof-results-github-actions/",
+      "scope": "owns the `load` command that pulls saved runs."
+    }
+  ],
+  "related": [
+    {
+      "title": "Living Proof Reporter",
+      "url": "https://docs.livingprooflabs.com/livingproof-reporter/",
+      "scope": "Displays stored results in a browser."
+    },
+    {
+      "title": "Living Proof Results",
+      "url": "https://docs.livingprooflabs.com/livingproof-results/",
+      "scope": "Defines the result format and storage interface."
+    },
+    {
+      "title": "Verify Action",
+      "url": "https://docs.livingprooflabs.com/verify-action/",
+      "scope": "Runs verification in GitHub Actions."
+    }
+  ]
+}
