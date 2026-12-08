@@ -21,13 +21,15 @@ What is planned, and not in this skeleton:
 
 A job that runs this action needs `contents: read` and `actions: read`. `load` reads artifacts with the token in `GH_TOKEN`, which the action sets from `github.token`. The action does not request `pull-requests: write`, and it does not post comments, check runs, or step summaries.
 
-`livingproof` must be on `PATH`. The verify workflow installs uv with the pinned `astral-sh/setup-uv` action when uv is missing, syncs this repo's lockfile, and prepends `.venv/bin`. Callers can do the same, or run in an environment that already has these packages installed:
+The action calls `livingproof` on `PATH`. It does not install uv or these packages. Install them and put `livingproof` on `PATH`:
 
 - `livingproof` (the `livingproof.commands` dispatcher; 4.0.0 or newer)
 - `livingproof-results-github-actions` (`load` with `--workflow`, `--prefix`, and `--output`; 2.0.0 or newer)
 - `livingproof-reporter` (`report assemble`; 3.2.0 or newer)
 
 `>=` floors in `pyproject.toml` are those minimums. `uv.lock` is the only file that moves when a newer release is resolved.
+
+This repository's verify workflow installs uv with the pinned `astral-sh/setup-uv` action whenever `Taskfile.yml` is present, then runs `task setup` and `task verify`.
 
 ## Usage
 
@@ -39,11 +41,7 @@ jobs:
   report:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-      - run: uv sync --locked --no-python-downloads
-      - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - uses: ./
+      - uses: Living-Proof-Labs/report-action@<ref>
         with:
           target: owner/repo#artifact_id
           workflow: ""
@@ -51,15 +49,15 @@ jobs:
           output: report
 ```
 
-`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder.
+`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder. It must be missing or an empty directory. An output that exists and is not empty is refused, and that directory is left unchanged.
 
 The uploaded artifact is named `livingproof-report-<run id>-<run attempt>`. Hidden files are included so `.nojekyll` is in the artifact.
 
 ## Fresh assemble folder and publish folder
 
-Reporter 3.2.0 refuses an `--output` that is not empty and is not a conforming previous assemble. A folder that already holds an assemble plus `.nojekyll` is refused ([livingproof-reporter#17](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/17)). [livingproof-reporter#19](https://github.com/Living-Proof-Labs/livingproof-reporter/issues/19) may allow `.nojekyll` later. This action does not depend on either behaviour.
+Reporter 3.2.0 refuses an `--output` that is not empty and is not a conforming previous assemble. A folder that already holds an assemble plus `.nojekyll` is refused ([livingproof-reporter#17](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/17)). [livingproof-reporter#23](https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23) (issue 19) is Met and merged: assemble writes `.nojekyll` there. This action still copies into a separate publish folder. That copy will be dropped in a follow-up once a release that includes pull request 23 is out.
 
-`run.sh` always assembles into a new empty directory under `$RUNNER_TEMP` (`mktemp -d`). It then copies that tree into the separate publish folder (`output`) and adds an empty `.nojekyll` there. The upload step uploads the publish folder. Assemble is never pointed at the publish folder or at a caller's existing directory, so a second run still gets an empty assemble directory and does not trip the existing-output refusal.
+`run.sh` assembles into a new empty directory under `$RUNNER_TEMP` (`mktemp -d`). It copies that tree into `output` only when `output` is missing or empty, adds an empty `.nojekyll` there, and sets normal readable permissions. The upload step uploads that folder. Assemble is never pointed at the publish folder. An output that already has files is refused before assemble or copy, so stale files are not published.
 
 ## Relationships
 

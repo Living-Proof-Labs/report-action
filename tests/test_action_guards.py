@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Guards for the thin report action. Each test fails when its guard is removed."""
 
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tomllib
 from pathlib import Path
@@ -39,8 +41,9 @@ REPORTING = (
     re.compile(r"github\.rest\.checks"),
 )
 
-# Stripped run.sh lines. Assemble's --output is the fresh directory, and the
-# only extra commands are the copy into the publish folder plus .nojekyll.
+# Stripped run.sh lines. Assemble's --output is the fresh directory. The only
+# extra commands refuse a non-empty publish folder, copy into an empty one,
+# add .nojekyll, and make the tree readable.
 RUN_SH_LINES = [
     "set -euo pipefail",
     'mode="${1:?usage: run.sh pull|assemble}"',
@@ -59,11 +62,25 @@ RUN_SH_LINES = [
     'livingproof "${args[@]}"',
     ";;",
     "assemble)",
+    'if [[ -e "$INPUT_OUTPUT" || -L "$INPUT_OUTPUT" ]]; then',
+    'if [[ -L "$INPUT_OUTPUT" || ! -d "$INPUT_OUTPUT" ]]; then',
+    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    "exit 1",
+    "fi",
+    "shopt -s nullglob dotglob",
+    'entries=("$INPUT_OUTPUT"/*)',
+    "shopt -u nullglob dotglob",
+    "if (( ${#entries[@]} > 0 )); then",
+    "printf 'output %s exists and is not empty\\n' \"$INPUT_OUTPUT\" >&2",
+    "exit 1",
+    "fi",
+    "fi",
     'assemble_dir="$(mktemp -d "$tmp/livingproof-assemble.XXXXXX")"',
     'livingproof report assemble --results-dir "$results_dir" --output "$assemble_dir"',
-    'mkdir -p "$INPUT_OUTPUT"',
-    'cp -a "$assemble_dir"/. "$INPUT_OUTPUT"/',
+    'mkdir -p -- "$INPUT_OUTPUT"',
+    'cp -R -- "$assemble_dir"/. "$INPUT_OUTPUT"/',
     ': > "$INPUT_OUTPUT/.nojekyll"',
+    'chmod -R u=rwX,go=rX -- "$INPUT_OUTPUT"',
     ";;",
     "*)",
     "printf 'usage: run.sh pull|assemble\\n' >&2",
@@ -194,6 +211,25 @@ def _run(mode: str, env: dict[str, str], cwd: Path) -> subprocess.CompletedProce
         env=env,
         cwd=cwd,
     )
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def _tree_fingerprint(path: Path) -> str:
+    """Hash the listing and file bytes under path. Directory bytes are the names."""
+    rows: list[str] = []
+    for entry in sorted(path.rglob("*"), key=lambda item: item.relative_to(path).as_posix()):
+        rel = entry.relative_to(path).as_posix()
+        if entry.is_symlink():
+            rows.append(f"link {rel} {os.readlink(entry)}")
+        elif entry.is_dir():
+            rows.append(f"dir {rel}")
+        else:
+            digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+            rows.append(f"file {rel} {digest}")
+    return hashlib.sha256("\n".join(rows).encode()).hexdigest()
 
 
 def test_action_steps_are_pull_assemble_upload():
@@ -337,7 +373,10 @@ def test_assemble_always_targets_a_fresh_empty_directory(tmp_path):
     results = tmp_path / "livingproof-report-results"
     results.mkdir()
     outputs: list[Path] = []
-    for _ in range(2):
+    publishes: list[Path] = []
+    for index in range(2):
+        publish = tmp_path / f"publish-{index}"
+        env["INPUT_OUTPUT"] = str(publish)
         completed = _run("assemble", env, tmp_path)
         assert completed.returncode == 0, completed.stderr
         invocation = _invocations(capture)[-1]
@@ -355,35 +394,100 @@ def test_assemble_always_targets_a_fresh_empty_directory(tmp_path):
         assert output.name.startswith("livingproof-assemble.")
         assert not (output / ".nojekyll").exists()
         outputs.append(output)
+        publishes.append(publish)
     assert outputs[0] != outputs[1]
-    assert (publish / ".nojekyll").is_file()
-    assert (publish / ".nojekyll").read_bytes() == b""
-    assert list(tmp_path.rglob(".nojekyll")) == [publish / ".nojekyll"]
+    assert {(path / ".nojekyll").read_bytes() for path in publishes} == {b""}
+    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
+        (path / ".nojekyll").resolve() for path in publishes
+    }
 
 
 def test_golden_assemble_twice_succeeds(tmp_path):
     env = _base_env(tmp_path)
-    publish = tmp_path / "publish"
-    env["INPUT_OUTPUT"] = str(publish)
     livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
-    for _ in range(2):
+    empty = tmp_path / "empty-publish"
+    empty.mkdir()
+    missing = tmp_path / "missing-publish"
+    publishes = []
+    for publish in (empty, missing):
+        env["INPUT_OUTPUT"] = str(publish)
         completed = _run("assemble", env, tmp_path)
         assert completed.returncode == 0, completed.stderr + completed.stdout
+        publishes.append(publish)
     run_id = livingproof_results.GOLDEN_RUN_ID
-    assert (publish / "index.html").is_file()
-    assert (publish / "index.json").is_file()
-    assert (publish / "runs" / run_id / "run.json").is_file()
-    assert (publish / ".nojekyll").read_bytes() == b""
-    index = json.loads((publish / "index.json").read_text(encoding="utf-8"))
-    assert run_id in [entry["id"] for entry in index["runs"]]
+    for publish in publishes:
+        assert (publish / "index.html").is_file()
+        assert (publish / "index.json").is_file()
+        assert (publish / "runs" / run_id / "run.json").is_file()
+        assert (publish / ".nojekyll").read_bytes() == b""
+        index = json.loads((publish / "index.json").read_text(encoding="utf-8"))
+        assert run_id in [entry["id"] for entry in index["runs"]]
+        assert _mode(publish) == 0o755
+        assert _mode(publish / "runs") == 0o755
+        assert _mode(publish / "index.json") == 0o644
+        assert _mode(publish / "index.html") == 0o644
+        assert _mode(publish / ".nojekyll") == 0o644
     assemble_dirs = sorted(tmp_path.glob("livingproof-assemble.*"))
     assert len(assemble_dirs) == 2
     for directory in assemble_dirs:
-        assert directory.resolve() != publish.resolve()
+        assert directory.resolve() not in {path.resolve() for path in publishes}
         assert (directory / "index.html").is_file()
         assert (directory / "runs" / run_id / "run.json").is_file()
         assert not (directory / ".nojekyll").exists()
-    assert list(tmp_path.rglob(".nojekyll")) == [publish / ".nojekyll"]
+    assert {path.resolve() for path in tmp_path.rglob(".nojekyll")} == {
+        (path / ".nojekyll").resolve() for path in publishes
+    }
+
+
+def test_assemble_refuses_a_non_empty_output(tmp_path):
+    env = _base_env(tmp_path)
+    publish = tmp_path / "publish"
+    stale = publish / "runs" / "stale-run"
+    stale.mkdir(parents=True)
+    (stale / "run.json").write_text('{"id": "stale"}\n', encoding="utf-8")
+    (publish / "old.txt").write_text("leave me\n", encoding="utf-8")
+    before = _tree_fingerprint(publish)
+    livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
+    env["INPUT_OUTPUT"] = str(publish)
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert f"output {publish} exists and is not empty" in completed.stderr
+    assert _tree_fingerprint(publish) == before
+    assert (publish / "old.txt").read_text(encoding="utf-8") == "leave me\n"
+    assert (stale / "run.json").read_text(encoding="utf-8") == '{"id": "stale"}\n'
+    assert not (publish / "index.html").exists()
+    assert not (publish / ".nojekyll").exists()
+    assert list(tmp_path.glob("livingproof-assemble.*")) == []
+
+
+def test_publish_files_are_readable_under_a_private_umask(tmp_path):
+    env = _base_env(tmp_path)
+    publish = tmp_path / "publish"
+    env["INPUT_OUTPUT"] = str(publish)
+    livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
+    previous = os.umask(0o077)
+    try:
+        completed = _run("assemble", env, tmp_path)
+    finally:
+        os.umask(previous)
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert _mode(publish) == 0o755
+    assert _mode(publish / "runs") == 0o755
+    assert _mode(publish / "index.json") == 0o644
+    assert _mode(publish / ".nojekyll") == 0o644
+
+
+def test_assemble_accepts_an_output_whose_name_starts_with_a_dash(tmp_path):
+    bin_dir, _capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_OUTPUT"] = "-site"
+    (tmp_path / "livingproof-report-results").mkdir()
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    publish = tmp_path / "-site"
+    assert (publish / ".nojekyll").read_bytes() == b""
+    assert _mode(publish) == 0o755
+    assert _mode(publish / ".nojekyll") == 0o644
 
 
 def test_readme_states_the_skeleton_and_what_is_planned():
@@ -404,6 +508,14 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "RUNNER_TEMP" in text
     assert "mktemp -d" in text
     assert "pull-requests: write" in text
+    assert "Living-Proof-Labs/report-action@<ref>" in text
+    assert "uses: ./" not in text
+    assert "exists and is not empty" in text
+    assert "https://github.com/Living-Proof-Labs/livingproof-reporter/pull/23" in text
+    assert "may allow" not in text
+    assert "when uv is missing" not in text
+    assert "whenever `Taskfile.yml` is present" in text
+    assert "may allow" not in RUN_SH.read_text(encoding="utf-8")
 
 
 def test_exercise_workflow_checks_the_golden_publish_directory():
@@ -413,10 +525,10 @@ def test_exercise_workflow_checks_the_golden_publish_directory():
     assert "actions: read" in exercise
     assert "write" not in exercise
     assert "copy_golden" in exercise
-    assert re.search(
-        r"uses: Living-Proof-Labs/livingproof-results-github-actions@[0-9a-f]{40}",
-        exercise,
-    )
+    assert (
+        "Living-Proof-Labs/livingproof-results-github-actions@"
+        "67081d3709f2af20497cb9ff229d157d35d0d461 # v2.0.2"
+    ) in exercise
     assert "uses: ./" in exercise
     assert "index.html" in exercise
     assert "index.json" in exercise

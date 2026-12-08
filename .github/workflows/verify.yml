@@ -47,7 +47,7 @@ jobs:
           echo "source=$DEST" >> "$GITHUB_OUTPUT"
       - name: Stage and upload the golden results
         id: stage
-        uses: Living-Proof-Labs/livingproof-results-github-actions@67081d3709f2af20497cb9ff229d157d35d0d461
+        uses: Living-Proof-Labs/livingproof-results-github-actions@67081d3709f2af20497cb9ff229d157d35d0d461 # v2.0.2
         with:
           source: ${{ steps.golden.outputs.source }}
           artifact-name: golden-results-${{ github.run_id }}-${{ github.run_attempt }}
