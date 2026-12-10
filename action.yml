@@ -21,6 +21,12 @@ inputs:
       Empty skips the flag.
     required: false
     default: ""
+  artifact-name:
+    description: >-
+      Name of the uploaded report artifact. Empty keeps the run ID and attempt default.
+      Give each matrix job in the same run a different name.
+    required: false
+    default: ""
   output:
     description: >-
       Publish folder. livingproof report assemble writes this directory,
@@ -51,7 +57,7 @@ runs:
       id: upload
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: livingproof-report-${{ github.run_id }}-${{ github.run_attempt }}
+        name: ${{ inputs.artifact-name || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
         path: ${{ inputs.output }}
         include-hidden-files: true
         if-no-files-found: error

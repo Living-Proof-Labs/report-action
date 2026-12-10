@@ -28,6 +28,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact-mode: [default, custom]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -50,16 +54,22 @@ jobs:
         uses: Living-Proof-Labs/livingproof-results-github-actions@67081d3709f2af20497cb9ff229d157d35d0d461 # v2.0.2
         with:
           source: ${{ steps.golden.outputs.source }}
-          artifact-name: golden-results-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-name: golden-results-${{ matrix.artifact-mode }}-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: '1'
       - name: Pull, assemble, and upload
         uses: ./
         with:
           target: "${{ github.repository }}#${{ steps.stage.outputs.artifact-id }}"
           output: ${{ runner.temp }}/livingproof-report-publish
-      - name: Check the published directory
+          artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Download the uploaded report by its expected name
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
+          path: ${{ runner.temp }}/downloaded-report
+      - name: Check the uploaded report
         env:
-          PUBLISH: ${{ runner.temp }}/livingproof-report-publish
+          PUBLISH: ${{ runner.temp }}/downloaded-report
         run: |
           test -s "$PUBLISH/index.html"
           test -s "$PUBLISH/index.json"
