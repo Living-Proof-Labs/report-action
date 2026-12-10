@@ -1036,6 +1036,20 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "chmod" not in run_sh
 
 
+def test_artifact_name_is_optional_and_only_used_by_upload_artifact():
+    text = ACTION.read_text(encoding="utf-8")
+    action = yaml.safe_load(text)
+    artifact_name = action["inputs"]["artifact-name"]
+    assert artifact_name["required"] is False
+    assert artifact_name["default"] == ""
+    upload = next(step for step in action["runs"]["steps"] if step["id"] == "upload")
+    assert upload["with"]["name"] == (
+        "${{ inputs.artifact-name || "
+        "format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}"
+    )
+    assert text.count("inputs.artifact-name") == 1
+
+
 def test_exercise_workflow_checks_the_golden_publish_directory():
     text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
     exercise = _job(text, "exercise")
@@ -1048,6 +1062,8 @@ def test_exercise_workflow_checks_the_golden_publish_directory():
         "67081d3709f2af20497cb9ff229d157d35d0d461 # v2.0.2"
     ) in exercise
     assert "uses: ./" in exercise
+    assert "artifact-mode: [default, custom]" in exercise
+    assert "Download the uploaded report by its expected name" in exercise
     assert "index.html" in exercise
     assert "index.json" in exercise
     assert "run.json" in exercise

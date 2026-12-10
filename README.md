@@ -61,7 +61,7 @@ jobs:
 
 `target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
 
-The uploaded artifact is named `livingproof-report-<run id>-<run attempt>`. Hidden files are included so `.nojekyll` is in the artifact.
+Omit `artifact-name` or leave it empty to keep `livingproof-report-<run id>-<run attempt>`. For matrix jobs, give each report a unique name, for example `artifact-name: report-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}`. Hidden files are included so `.nojekyll` is in the artifact.
 
 ## Assemble
 
