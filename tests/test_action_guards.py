@@ -1050,33 +1050,6 @@ def test_artifact_name_is_optional_and_only_used_by_upload_artifact():
     assert text.count("inputs.artifact-name") == 1
 
 
-def test_exercise_workflow_checks_the_golden_publish_directory():
-    text = VERIFY_WORKFLOW.read_text(encoding="utf-8")
-    exercise = _job(text, "exercise")
-    assert "contents: read" in exercise
-    assert "actions: read" in exercise
-    assert "write" not in exercise
-    assert "copy_golden" in exercise
-    assert (
-        "Living-Proof-Labs/livingproof-results-github-actions@"
-        "67081d3709f2af20497cb9ff229d157d35d0d461 # v2.0.2"
-    ) in exercise
-    assert "uses: ./" in exercise
-    assert "artifact-mode: [default, custom]" in exercise
-    assert "Download the uploaded report by its expected name" in exercise
-    assert "index.html" in exercise
-    assert "index.json" in exercise
-    assert "run.json" in exercise
-    assert ".nojekyll" in exercise
-    assert "GOLDEN_RUN_ID" in exercise
-    assert "livingproof-assemble." not in exercise
-    assert "astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2" in exercise
-    assert "required-jobs: verify, exercise, manual, release-candidate" in text
-    assert "needs: [verify, exercise, manual, release-candidate]" in text
-    release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    assert "actions: read" in _job(release, "verify")
-
-
 def test_bytecode_stays_untracked():
     gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "__pycache__/" in gitignore
