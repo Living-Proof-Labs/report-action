@@ -835,6 +835,34 @@ def test_golden_provenance_robot_is_an_object(tmp_path):
         _assert_robot_object(document["provenance"]["robot"])
 
 
+def test_golden_runs_use_the_self_describing_layout(tmp_path):
+    """The exercise stage action (results-github-actions v4) only accepts this layout.
+
+    Artifacts describe themselves and name a producer, evaluators carry a title and
+    no artifact list, and nothing sits under trials/<trial>/.
+    """
+    dest = tmp_path / "golden"
+    livingproof_results.copy_golden(dest)
+    run_dirs = sorted(path.parent for path in (dest / "runs").glob("*/run.json"))
+    assert run_dirs
+    for run_dir in run_dirs:
+        document = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+        assert not (run_dir / "trials").exists()
+        evaluator_ids = set()
+        for evaluator in document["evaluators"]:
+            assert evaluator["title"]
+            assert "artifacts" not in evaluator
+            evaluator_ids.add(evaluator["id"])
+            assert (run_dir / "evaluators" / evaluator["id"] / "result.json").is_file()
+        assert document["artifacts"]
+        for artifact in document["artifacts"]:
+            assert not {"id", "trial", "evaluator"} & artifact.keys(), artifact
+            assert artifact["title"] and artifact["description"] and artifact["producer"]
+            path = run_dir / artifact["path"]
+            assert path.stat().st_size == artifact["size_bytes"]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == artifact["sha256"]
+
+
 def test_assemble_writes_the_golden_report_into_empty_and_missing_outputs(tmp_path):
     env = _base_env(tmp_path)
     livingproof_results.copy_golden(tmp_path / "livingproof-report-results")
