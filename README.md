@@ -27,6 +27,8 @@ The action calls `livingproof` on `PATH`. It does not install uv or these packag
 - `livingproof-results-github-actions` (`load` with `--workflow`, `--prefix`, and `--output`; 2.0.0 or newer)
 - `livingproof-reporter` (`report assemble`, which writes `.nojekyll`; 3.3.0 or newer)
 
+Runs saved in the livingproof-results 4.0.0 layout (self-describing files, no `trials/<trial>/` folders) load with `livingproof-results-github-actions` 4.0.0 or newer and render with `livingproof-reporter` 5.0.0 or newer. Install versions that match the results your runs were saved with.
+
 `>=` floors in `pyproject.toml` are those minimums. `uv.lock` is the only file that moves when a newer release is resolved.
 
 This repository's verify workflow installs uv with the pinned `astral-sh/setup-uv` action whenever `Taskfile.yml` is present, then runs `task setup` and `task verify`.
