@@ -38,6 +38,24 @@ inputs:
       Publish folder. livingproof report assemble writes this directory,
       including an empty .nojekyll. The artifact is this folder.
     required: true
+  results-github-actions-version:
+    description: >-
+      Exact livingproof-results-github-actions version to install with
+      livingproof install before pulling runs. Empty keeps the image version.
+    required: false
+    default: ""
+  reporter-version:
+    description: >-
+      Exact livingproof-reporter version to install with livingproof install
+      before assembling the report. Empty keeps the image version.
+    required: false
+    default: ""
+  results-version:
+    description: >-
+      Exact livingproof-results version to install with livingproof install
+      before pulling runs. Empty keeps the image version.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -51,6 +69,9 @@ runs:
         INPUT_WORKFLOW: ${{ inputs.workflow }}
         INPUT_PREFIX: ${{ inputs.prefix }}
         INPUT_LIMIT: ${{ inputs.limit }}
+        INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
+        INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
+        INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
       run: bash "${{ github.action_path }}/run.sh" pull
 
     - name: Assemble the report
