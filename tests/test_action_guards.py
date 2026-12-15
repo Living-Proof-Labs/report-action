@@ -350,8 +350,11 @@ def _job_permissions(job: str) -> object:
 
 
 def _is_release_deploy_docs(path: Path, name: str) -> bool:
-    """The one job that may publish the manual: release.yml's deploy-docs."""
-    return path == RELEASE_WORKFLOW and name == "deploy-docs"
+    """The jobs that may publish the manual: release.yml and manual-previews.yml deploy-docs."""
+    return (
+        path in (RELEASE_WORKFLOW, ROOT / ".github" / "workflows" / "manual-previews.yml")
+        and name == "deploy-docs"
+    )
 
 
 def _pages_and_id_token_allowed(path: Path, name: str) -> bool:
@@ -410,7 +413,10 @@ def _reporting_text(path: Path, text: str) -> str:
     The same lines in any other file, including a job named deploy-docs, stay
     visible to the reporting scan.
     """
-    if path == RELEASE_WORKFLOW and re.search(r"(?m)^  deploy-docs:\s*$", text):
+    if path in (
+        RELEASE_WORKFLOW,
+        ROOT / ".github" / "workflows" / "manual-previews.yml",
+    ) and re.search(r"(?m)^  deploy-docs:\s*$", text):
         return _without_deploy_docs_allowance(text)
     return text
 
