@@ -66,6 +66,7 @@ case "$mode" in
     mkdir -p "$output_dir"
     docker_args=(
       run --rm
+      --user "$(id -u):$(id -g)"
       --entrypoint bash
       -v "${tmp}:${tmp}"
       -v "${action_dir}:/action:ro"
