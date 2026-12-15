@@ -15,12 +15,28 @@ results_dir="$tmp/livingproof-report-results"
 
 case "$mode" in
   pull)
+    install_specs=()
+    if [[ -n "${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}" ]]; then
+      install_specs+=("livingproof-results-github-actions==$INPUT_RESULTS_GITHUB_ACTIONS_VERSION")
+    fi
+    if [[ -n "${INPUT_REPORTER_VERSION:-}" ]]; then
+      install_specs+=("livingproof-reporter==$INPUT_REPORTER_VERSION")
+    fi
+    if [[ -n "${INPUT_RESULTS_VERSION:-}" ]]; then
+      install_specs+=("livingproof-results==$INPUT_RESULTS_VERSION")
+    fi
+    if [[ ${#install_specs[@]} -gt 0 ]]; then
+      livingproof install "${install_specs[@]}"
+    fi
     args=(results-github-actions load "$INPUT_TARGET")
     if [[ -n "${INPUT_WORKFLOW:-}" ]]; then
       args+=(--workflow "$INPUT_WORKFLOW")
     fi
     if [[ -n "${INPUT_PREFIX:-}" ]]; then
       args+=(--prefix "$INPUT_PREFIX")
+    fi
+    if [[ -n "${INPUT_LIMIT:-}" ]]; then
+      args+=(--limit "$INPUT_LIMIT")
     fi
     args+=(--output "$results_dir")
     livingproof "${args[@]}"

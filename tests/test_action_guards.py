@@ -64,12 +64,28 @@ RUN_SH_LINES = [
     'results_dir="$tmp/livingproof-report-results"',
     'case "$mode" in',
     "pull)",
+    "install_specs=()",
+    'if [[ -n "${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}" ]]; then',
+    'install_specs+=("livingproof-results-github-actions==$INPUT_RESULTS_GITHUB_ACTIONS_VERSION")',
+    "fi",
+    'if [[ -n "${INPUT_REPORTER_VERSION:-}" ]]; then',
+    'install_specs+=("livingproof-reporter==$INPUT_REPORTER_VERSION")',
+    "fi",
+    'if [[ -n "${INPUT_RESULTS_VERSION:-}" ]]; then',
+    'install_specs+=("livingproof-results==$INPUT_RESULTS_VERSION")',
+    "fi",
+    "if [[ ${#install_specs[@]} -gt 0 ]]; then",
+    'livingproof install "${install_specs[@]}"',
+    "fi",
     'args=(results-github-actions load "$INPUT_TARGET")',
     'if [[ -n "${INPUT_WORKFLOW:-}" ]]; then',
     'args+=(--workflow "$INPUT_WORKFLOW")',
     "fi",
     'if [[ -n "${INPUT_PREFIX:-}" ]]; then',
     'args+=(--prefix "$INPUT_PREFIX")',
+    "fi",
+    'if [[ -n "${INPUT_LIMIT:-}" ]]; then',
+    'args+=(--limit "$INPUT_LIMIT")',
     "fi",
     'args+=(--output "$results_dir")',
     'livingproof "${args[@]}"',
@@ -792,6 +808,41 @@ def test_run_sh_forwards_load_and_optional_flags(tmp_path):
             "--output",
             str(tmp_path / "livingproof-report-results"),
         ]
+    ]
+
+
+def test_run_sh_installs_exact_versions_before_pull(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action"
+    env["INPUT_WORKFLOW"] = "verify.yml"
+    env["INPUT_PREFIX"] = "livingproof-results-"
+    env["INPUT_LIMIT"] = "20"
+    env["INPUT_RESULTS_GITHUB_ACTIONS_VERSION"] = "4.2.0"
+    env["INPUT_REPORTER_VERSION"] = "5.0.0"
+    env["INPUT_RESULTS_VERSION"] = "4.2.1"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "install",
+            "livingproof-results-github-actions==4.2.0",
+            "livingproof-reporter==5.0.0",
+            "livingproof-results==4.2.1",
+        ],
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action",
+            "--workflow",
+            "verify.yml",
+            "--prefix",
+            "livingproof-results-",
+            "--limit",
+            "20",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ],
     ]
 
 
