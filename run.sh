@@ -66,7 +66,6 @@ case "$mode" in
     mkdir -p "$output_dir"
     docker_args=(
       run --rm
-      --user "$(id -u):$(id -g)"
       --entrypoint bash
       -v "${tmp}:${tmp}"
       -v "${action_dir}:/action:ro"
@@ -84,7 +83,9 @@ case "$mode" in
     if [[ "$output_dir" != "$tmp"* ]]; then
       docker_args+=(-v "${output_dir}:${output_dir}")
     fi
-    docker "${docker_args[@]}" "$resolved_image" -c "bash /action/run.sh pull && bash /action/run.sh assemble"
+    host_uid="$(id -u)"
+    host_gid="$(id -g)"
+    docker "${docker_args[@]}" "$resolved_image" -c "bash /action/run.sh pull && bash /action/run.sh assemble && chown -R ${host_uid}:${host_gid} \"${INPUT_OUTPUT}\" \"${results_dir}\""
     ;;
   *)
     printf 'usage: run.sh pull|assemble|container\n' >&2
