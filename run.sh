@@ -22,6 +22,9 @@ case "$mode" in
     if [[ -n "${INPUT_PREFIX:-}" ]]; then
       args+=(--prefix "$INPUT_PREFIX")
     fi
+    if [[ -n "${INPUT_LIMIT:-}" ]]; then
+      args+=(--limit "$INPUT_LIMIT")
+    fi
     args+=(--output "$results_dir")
     livingproof "${args[@]}"
     ;;
