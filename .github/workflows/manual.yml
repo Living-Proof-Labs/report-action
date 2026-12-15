@@ -10,6 +10,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,3 +28,12 @@ jobs:
       - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@d7ea67446575784daeb86b23b55ffa4eaceccca8 # v2.2.5
         with:
           mode: preview
+      - name: Upload preview for Pages
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - name: Deploy preview to Pages
+        if: github.event_name == 'pull_request'
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

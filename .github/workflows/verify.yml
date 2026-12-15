@@ -80,6 +80,8 @@ jobs:
   manual:
     permissions:
       contents: read
+      pages: write
+      id-token: write
     uses: ./.github/workflows/manual.yml
   release-candidate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
