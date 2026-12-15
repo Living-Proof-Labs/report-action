@@ -64,6 +64,8 @@ jobs:
           prefix: ${{ matrix.artifact-mode == 'history-and-install' && 'golden-results-' || '' }}
           limit: ${{ matrix.artifact-mode == 'history-and-install' && '2' || '' }}
           results-github-actions-version: ${{ matrix.artifact-mode == 'history-and-install' && '4.2.0' || '' }}
+          image: ${{ matrix.artifact-mode == 'history-and-install' && 'ghcr.io/living-proof-labs/livingproof' || '' }}
+          image-version: ${{ matrix.artifact-mode == 'history-and-install' && '17.0.15' || '' }}
           output: ${{ runner.temp }}/livingproof-report-publish
           artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       - name: Download the uploaded report by its expected name

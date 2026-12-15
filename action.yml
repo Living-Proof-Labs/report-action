@@ -56,12 +56,44 @@ inputs:
       before pulling runs. Empty keeps the image version.
     required: false
     default: ""
+  image:
+    description: >-
+      Optional Living Proof container image to run livingproof inside
+      (for example, ghcr.io/living-proof-labs/livingproof). Empty runs
+      livingproof from PATH.
+    required: false
+    default: ""
+  image-version:
+    description: >-
+      Optional tag for image when image is set without a tag or digest
+      (for example, 17.0.15).
+    required: false
+    default: ""
 
 runs:
   using: composite
   steps:
+    - name: Pull saved runs and assemble report in container
+      id: container
+      if: inputs.image != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_WORKFLOW: ${{ inputs.workflow }}
+        INPUT_PREFIX: ${{ inputs.prefix }}
+        INPUT_LIMIT: ${{ inputs.limit }}
+        INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
+        INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
+        INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_IMAGE_VERSION: ${{ inputs.image-version }}
+      run: bash "${{ github.action_path }}/run.sh" container
+
     - name: Pull saved runs
       id: pull
+      if: inputs.image == ''
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -76,6 +108,7 @@ runs:
 
     - name: Assemble the report
       id: assemble
+      if: inputs.image == ''
       shell: bash
       env:
         INPUT_OUTPUT: ${{ inputs.output }}

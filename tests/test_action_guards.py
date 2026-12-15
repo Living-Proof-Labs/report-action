@@ -105,14 +105,44 @@ RUN_SH_LINES = [
     "fi",
     'livingproof report assemble --results-dir "$results_dir" --output "$INPUT_OUTPUT"',
     ";;",
+    "container)",
+    'resolved_image="${INPUT_IMAGE}"',
+    'if [[ -n "${INPUT_IMAGE_VERSION:-}" ]]; then',
+    'resolved_image="${resolved_image}:${INPUT_IMAGE_VERSION}"',
+    "fi",
+    'action_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+    'output_dir="$(dirname "$INPUT_OUTPUT")"',
+    'mkdir -p "$output_dir"',
+    "docker_args=(",
+    "run --rm",
+    "--entrypoint bash",
+    '-v "${tmp}:${tmp}"',
+    '-v "${action_dir}:/action:ro"',
+    '-e "RUNNER_TEMP=${tmp}"',
+    '-e "GH_TOKEN=${GH_TOKEN:-}"',
+    '-e "INPUT_TARGET=${INPUT_TARGET:-}"',
+    '-e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"',
+    '-e "INPUT_PREFIX=${INPUT_PREFIX:-}"',
+    '-e "INPUT_LIMIT=${INPUT_LIMIT:-}"',
+    '-e "INPUT_RESULTS_GITHUB_ACTIONS_VERSION=${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}"',
+    '-e "INPUT_REPORTER_VERSION=${INPUT_REPORTER_VERSION:-}"',
+    '-e "INPUT_RESULTS_VERSION=${INPUT_RESULTS_VERSION:-}"',
+    '-e "INPUT_OUTPUT=${INPUT_OUTPUT}"',
+    ")",
+    'if [[ "$output_dir" != "$tmp"* ]]; then',
+    'docker_args+=(-v "${output_dir}:${output_dir}")',
+    "fi",
+    'docker "${docker_args[@]}" "$resolved_image" -c "bash /action/run.sh pull && bash /action/run.sh assemble"',
+    ";;",
     "*)",
-    "printf 'usage: run.sh pull|assemble\\n' >&2",
+    "printf 'usage: run.sh pull|assemble|container\\n' >&2",
     "exit 2",
     ";;",
     "esac",
 ]
 
 ALLOWED_RUNS = {
+    'bash "${{ github.action_path }}/run.sh" container',
     'bash "${{ github.action_path }}/run.sh" pull',
     'bash "${{ github.action_path }}/run.sh" assemble',
 }
@@ -256,13 +286,15 @@ def _tree_fingerprint(path: Path) -> str:
 def test_action_steps_are_pull_assemble_upload():
     steps = _action_steps(ACTION.read_text(encoding="utf-8"))
     assert [_step_name(header, body) for header, body in steps] == [
+        "Pull saved runs and assemble report in container",
         "Pull saved runs",
         "Assemble the report",
         "Upload the report",
     ]
-    pull_header, pull_body = steps[0]
-    assemble_header, assemble_body = steps[1]
-    _upload_header, upload_body = steps[2]
+    _container_header, _container_body = steps[0]
+    pull_header, pull_body = steps[1]
+    assemble_header, assemble_body = steps[2]
+    _upload_header, upload_body = steps[3]
     assert pull_header.startswith("name:")
     assert assemble_header.startswith("name:")
     assert _step_run(pull_body) == 'bash "${{ github.action_path }}/run.sh" pull'
@@ -291,6 +323,7 @@ def test_action_run_scripts_stay_within_allowed_commands():
             assert "${{ inputs." not in run
             assert "${{ github.token }}" not in run
     assert runs == [
+        'bash "${{ github.action_path }}/run.sh" container',
         'bash "${{ github.action_path }}/run.sh" pull',
         'bash "${{ github.action_path }}/run.sh" assemble',
     ]
