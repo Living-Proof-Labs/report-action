@@ -53,7 +53,7 @@ jobs:
           echo "source=$DEST" >> "$GITHUB_OUTPUT"
       - name: Stage and upload the golden results
         id: stage
-        uses: Living-Proof-Labs/livingproof-results-github-actions@28e2c40ce792f79f8d235421a41a40186a8c8cd2 # v4.2.1
+        uses: Living-Proof-Labs/livingproof-results-github-actions@98638bf443c8300c1756c6eedb0ca1e611b12c9d # v4.3.0
         with:
           source: ${{ steps.golden.outputs.source }}
           artifact-name: ${{ matrix.artifact-mode == 'self-defaults' && format('livingproof-results-{0}-{1}', github.run_id, github.run_attempt) || format('golden-results-{0}-{1}-{2}', matrix.artifact-mode, github.run_id, github.run_attempt) }}
@@ -107,7 +107,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.action != 'closed'
     permissions:
       contents: read
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.11
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.15
   verification-gate:
     name: Repository verification gate
     if: always() && github.event.action != 'closed'
@@ -116,7 +116,7 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     steps:
-      - uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.11
+      - uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.15
         with:
           needs: ${{ toJSON(needs) }}
           required-jobs: verify, exercise, manual, release-candidate
