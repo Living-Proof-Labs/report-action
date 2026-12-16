@@ -53,7 +53,7 @@ jobs:
           echo "source=$DEST" >> "$GITHUB_OUTPUT"
       - name: Stage and upload the golden results
         id: stage
-        uses: Living-Proof-Labs/livingproof-results-github-actions@98638bf443c8300c1756c6eedb0ca1e611b12c9d # v4.3.0
+        uses: Living-Proof-Labs/livingproof-results-github-actions@ee9a8dfdc258a5c13c23ceec730e94510dc0607f # v4.4.0
         with:
           source: ${{ steps.golden.outputs.source }}
           artifact-name: ${{ matrix.artifact-mode == 'self-defaults' && format('livingproof-results-{0}-{1}', github.run_id, github.run_attempt) || format('golden-results-{0}-{1}-{2}', matrix.artifact-mode, github.run_id, github.run_attempt) }}
