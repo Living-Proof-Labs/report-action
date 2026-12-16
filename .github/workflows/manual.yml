@@ -14,12 +14,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-      - name: Assemble fixture report gallery
-        run: |
-          uv sync --locked --no-python-downloads
-          uv run --locked --no-sync --no-python-downloads python -c 'import os, livingproof_results; livingproof_results.copy_golden(os.environ["RUNNER_TEMP"] + "/golden-results")'
-          uv run --locked --no-sync --no-python-downloads livingproof report assemble --results-dir "$RUNNER_TEMP/golden-results" --output docs/reports
       - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@d7ea67446575784daeb86b23b55ffa4eaceccca8 # v2.2.5
         with:
           mode: preview
