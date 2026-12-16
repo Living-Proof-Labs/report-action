@@ -31,11 +31,12 @@ tasks:
     desc: Build the repository manual
     cmds:
       - .venv-docs/bin/python tools/manual/build.py
+      - uv sync --locked --no-python-downloads
       - |
-        if [ -d docs/reports ]; then
-          mkdir -p artifacts/manual/html/docs/reports
-          cp -a docs/reports/. artifacts/manual/html/docs/reports/
-        fi
+        tmp_dir="$(mktemp -d)"
+        trap 'rm -rf "$tmp_dir"' EXIT
+        uv run --locked --no-sync --no-python-downloads python -c 'import sys, livingproof_results; livingproof_results.copy_golden(sys.argv[1])' "$tmp_dir/golden-results"
+        uv run --locked --no-sync --no-python-downloads livingproof report assemble --results-dir "$tmp_dir/golden-results" --output artifacts/manual/html/docs/reports
   manual:verify:
     desc: Verify the built repository manual
     cmds:
