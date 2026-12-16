@@ -23,18 +23,3 @@ jobs:
       - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@d7ea67446575784daeb86b23b55ffa4eaceccca8 # v2.2.5
         with:
           mode: preview
-      - name: Include fixture report gallery in preview site
-        if: github.event_name == 'pull_request'
-        run: |
-          mkdir -p artifacts/manual/html/docs/reports
-          cp -a docs/reports/. artifacts/manual/html/docs/reports/
-          tar --directory artifacts/manual/html --create --file "${RUNNER_TEMP}/pr-preview.tar" .
-      - name: Re-upload preview site with fixture report gallery
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pr-preview-site
-          path: ${{ runner.temp }}/pr-preview.tar
-          retention-days: 14
-          overwrite: true
-          if-no-files-found: error
