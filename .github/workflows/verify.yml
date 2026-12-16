@@ -158,6 +158,199 @@ jobs:
           assert len(list((publish / "runs").iterdir())) >= 2
           lr.assert_conforms(publish)
           PY
+  exercise-evaluator-view:
+    permissions:
+      contents: read
+      actions: read
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Install locked livingproof
+        run: uv sync --locked --no-python-downloads
+      - name: Put livingproof on PATH
+        run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Create saved mock Results with an instructional evaluator
+        id: mock
+        env:
+          DEST: ${{ runner.temp }}/mock-view-results
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, tempfile
+          import livingproof_results as lr
+
+          dest = pathlib.Path(os.environ["DEST"])
+          with tempfile.TemporaryDirectory() as tmp_dir:
+              work = pathlib.Path(tmp_dir)
+              stage = work / "stage"
+              writer = lr.RunWriter(stage)
+              result_file = work / "result.json"
+              result_file.write_text(
+                  json.dumps(
+                      {
+                          "format": "livingproof-evaluator-result/2.0.0",
+                          "evaluator": {
+                              "id": "ai-agent",
+                              "version": "2.5.9",
+                              "execution": "deterministic",
+                              "display_name": "AI Agent",
+                              "publisher": "Living Proof Labs (mock)",
+                          },
+                          "inputs": [],
+                          "timestamps": {
+                              "started_at": "2026-12-16T00:00:00Z",
+                              "completed_at": "2026-12-16T00:00:00Z",
+                          },
+                          "descriptor": {
+                              "title": "AI Agent",
+                              "purpose": "Test fixture only. Mock instructional evaluator.",
+                              "version": "2.5.9",
+                              "kind": "Human review",
+                              "source": "Living Proof Labs",
+                              "tier": "observation",
+                              "findings": [],
+                              "details_copy": "Mock instructional evaluator for report-action preview.",
+                          },
+                      },
+                      indent=2,
+                  )
+                  + "\n",
+                  encoding="utf-8",
+              )
+              guide_file = work / "review-instructions-v3.md"
+              guide_file.write_text(
+                  "# Review instructions\nTest fixture only. No review dispatch.\n",
+                  encoding="utf-8",
+              )
+              writer.add_file(
+                  result_file,
+                  "evaluator-result",
+                  title="AI Agent result",
+                  description="Mock instructional evaluator result.",
+                  producer="ai-agent",
+              )
+              writer.add_file(
+                  guide_file,
+                  "evaluator-output",
+                  title="Review instructions",
+                  description="Mock instructional guide.",
+                  producer="ai-agent",
+              )
+              writer.add_evaluator(
+                  "ai-agent",
+                  title="AI Agent",
+                  version="2.5.9",
+                  verdict="INCONCLUSIVE",
+                  grading="none",
+                  result_format="livingproof-evaluator-result/2.0.0",
+              )
+              writer.finish(trial="report-action evaluator view fixture", verdict="PASS")
+              lr.save_run(dest, stage)
+              lr.rebuild_index(dest)
+              run_id = writer.id
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"source={dest}\n")
+              out.write(f"run-id={run_id}\n")
+          PY
+      - name: Stage and upload the mock Results
+        id: stage
+        uses: Living-Proof-Labs/livingproof-results-github-actions@ee9a8dfdc258a5c13c23ceec730e94510dc0607f # v4.4.0
+        with:
+          source: ${{ steps.mock.outputs.source }}
+          artifact-name: mock-view-results-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: '1'
+      - name: Assemble baseline report without extra packages
+        uses: ./
+        with:
+          target: ${{ github.repository }}#${{ steps.stage.outputs.artifact-id }}
+          image: ghcr.io/living-proof-labs/livingproof
+          image-version: 17.0.15
+          output: ${{ runner.temp }}/baseline-view-report
+          artifact-name: mock-view-baseline-report-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify default runtime omits unbundled evaluator view
+        env:
+          BASELINE: ${{ runner.temp }}/baseline-view-report
+          SOURCE: ${{ steps.mock.outputs.source }}
+          RUN_ID: ${{ steps.mock.outputs.run-id }}
+        run: |
+          test -s "$BASELINE/index.html"
+          test ! -e "$BASELINE/evaluators/views.json"
+          test ! -e "$BASELINE/evaluators"
+          cmp "$SOURCE/runs/$RUN_ID/run.json" "$BASELINE/runs/$RUN_ID/run.json"
+          rm -rf "$RUNNER_TEMP/livingproof-report-results"
+      - name: Pull and assemble report with pinned evaluator view package
+        uses: ./
+        with:
+          target: ${{ github.repository }}#${{ steps.stage.outputs.artifact-id }}
+          image: ghcr.io/living-proof-labs/livingproof
+          image-version: 17.0.15
+          packages: livingproof-evaluator-mcp=2.5.9
+          output: ${{ runner.temp }}/view-report
+          artifact-name: mock-view-report-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Download the uploaded view report by its expected name
+        id: report-name-first
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mock-view-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/downloaded-view-report
+      - name: Allow the name lookup to settle
+        if: steps.report-name-first.outcome == 'failure'
+        run: sleep 4
+      - name: Retry the download by name once
+        if: steps.report-name-first.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mock-view-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/downloaded-view-report
+      - name: Verify installed view assets and immutable run manifest
+        env:
+          PUBLISH: ${{ runner.temp }}/downloaded-view-report
+          SOURCE: ${{ steps.mock.outputs.source }}
+          RUN_ID: ${{ steps.mock.outputs.run-id }}
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/view-check-venv"
+          uv pip install --python "$RUNNER_TEMP/view-check-venv/bin/python" --no-deps livingproof-evaluator-mcp==2.5.9
+          "$RUNNER_TEMP/view-check-venv/bin/python" - <<'PY'
+          import hashlib, json, os, pathlib
+          from importlib import resources
+          import livingproof_evaluator_mcp
+
+          publish = pathlib.Path(os.environ["PUBLISH"])
+          source = pathlib.Path(os.environ["SOURCE"])
+          run_id = os.environ["RUN_ID"]
+
+          assert (publish / "index.html").is_file() and (publish / "index.html").stat().st_size > 0
+          assert (publish / "index.json").is_file()
+          assert (publish / ".nojekyll").read_bytes() == b""
+          assert (publish / "runs" / run_id / "run.json").read_bytes() == (
+              source / "runs" / run_id / "run.json"
+          ).read_bytes()
+
+          views = json.loads((publish / "evaluators" / "views.json").read_text(encoding="utf-8"))
+          assert views["format"] == "livingproof-evaluator-views/0", views
+          entry = views["views"]["ai-agent"]
+          assert entry["package"] == "livingproof-evaluator-mcp", entry
+          assert entry["version"] == "2.5.9", entry
+          assert entry["entry"] == "evaluators/ai-agent/view/index.html", entry
+
+          pkg_view = resources.files(livingproof_evaluator_mcp) / "view"
+          expected_files = {}
+          for item in pkg_view.iterdir():
+              if item.is_file() and not item.name.startswith(".") and not item.name.endswith((".py", ".pyc")):
+                  expected_files[item.name] = item.read_bytes()
+          assert expected_files, "expected view assets in livingproof-evaluator-mcp"
+          assert set(entry["files"]) == set(expected_files), (entry["files"], expected_files.keys())
+          for rel, expected_bytes in expected_files.items():
+              asset = publish / "evaluators" / "ai-agent" / "view" / rel
+              actual_bytes = asset.read_bytes()
+              assert actual_bytes == expected_bytes, rel
+              assert hashlib.sha256(actual_bytes).hexdigest() == entry["files"][rel], rel
+          PY
+          python -c 'import os, pathlib, livingproof_results as lr; lr.assert_conforms(pathlib.Path(os.environ["PUBLISH"]))'
   manual:
     if: github.event.action != 'closed'
     permissions:
@@ -171,7 +364,7 @@ jobs:
   verification-gate:
     name: Repository verification gate
     if: always() && github.event.action != 'closed'
-    needs: [verify, exercise, manual, release-candidate]
+    needs: [verify, exercise, exercise-evaluator-view, manual, release-candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -179,5 +372,5 @@ jobs:
       - uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.15
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify, exercise, manual, release-candidate
+          required-jobs: verify, exercise, exercise-evaluator-view, manual, release-candidate
           allowed-skips: '{"push":["release-candidate"],"workflow_dispatch":["release-candidate"],"merge_group":["release-candidate"]}'
