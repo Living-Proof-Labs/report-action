@@ -385,8 +385,11 @@ def _job_permissions(job: str) -> object:
 
 
 def _is_release_deploy_docs(path: Path, name: str) -> bool:
-    """The one job that may publish the manual: release.yml's deploy-docs."""
-    return path == RELEASE_WORKFLOW and name == "deploy-docs"
+    """The jobs that may publish the manual: release.yml and manual-previews.yml deploy-docs."""
+    return (
+        path in (RELEASE_WORKFLOW, ROOT / ".github" / "workflows" / "manual-previews.yml")
+        and name == "deploy-docs"
+    )
 
 
 def _pages_and_id_token_allowed(path: Path, name: str) -> bool:
@@ -445,7 +448,10 @@ def _reporting_text(path: Path, text: str) -> str:
     The same lines in any other file, including a job named deploy-docs, stay
     visible to the reporting scan.
     """
-    if path == RELEASE_WORKFLOW and re.search(r"(?m)^  deploy-docs:\s*$", text):
+    if path in (
+        RELEASE_WORKFLOW,
+        ROOT / ".github" / "workflows" / "manual-previews.yml",
+    ) and re.search(r"(?m)^  deploy-docs:\s*$", text):
         return _without_deploy_docs_allowance(text)
     return text
 
@@ -460,7 +466,12 @@ def _without_deploy_docs_allowance(text: str) -> str:
     kept = [
         line
         for line in job.splitlines(keepends=True)
-        if line.strip() not in {_STALE_DEPLOY_SUMMARY, "pages: write"}
+        if line.strip()
+        not in {
+            _STALE_DEPLOY_SUMMARY,
+            "pages: write",
+            "uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
+        }
     ]
     return text.replace(job, "".join(kept), 1)
 
