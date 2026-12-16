@@ -14,11 +14,12 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
 from importlib.metadata import version as installed_version
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
@@ -34,6 +35,47 @@ KIND = CONFIG["kind"]
 DOCS_HOME = "https://docs.livingprooflabs.com/"
 UV_RUN = ("uv", "run", "--locked", "--no-python-downloads")
 GENERATED_PAGES = ("commands.md", "contracts.md", "tasks.md", "related.md", "help.md", "version.md")
+DEFAULT_STATIC_DIR = "docs/static"
+RESERVED_STATIC_TOP_LEVEL = frozenset(
+    {
+        "pr",
+        "docs",
+        "assets",
+        "index.html",
+        "overview.html",
+        "commands.html",
+        "contracts.html",
+        "tasks.html",
+        "related.html",
+        "help.html",
+        "version.html",
+        "api.html",
+        "inputs.html",
+        "agents.html",
+        "license.html",
+        "404.html",
+        "build.json",
+        "search.json",
+        "sitemap.xml",
+        "sitemap.xml.gz",
+        ".nojekyll",
+    }
+)
+STATIC_IMAGE_EXTENSIONS = frozenset(
+    {
+        ".avif",
+        ".bmp",
+        ".gif",
+        ".ico",
+        ".jpeg",
+        ".jpg",
+        ".png",
+        ".svg",
+        ".tif",
+        ".tiff",
+        ".webp",
+    }
+)
 
 
 def run(*args: str) -> str:
@@ -50,6 +92,200 @@ def load_brand_css() -> bytes:
     if not data.strip():
         raise ValueError(f"Staged brand.css at {staged} is empty")
     return data
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _normalize_static_rel(rel: str) -> str:
+    raw = rel.strip()
+    if not raw or _has_control_chars(rel) or "\\" in raw:
+        raise ValueError(f"Invalid static directory path: {rel!r}")
+    if raw.startswith("/"):
+        raise ValueError(f"Static directory path must be relative: {rel!r}")
+    trimmed = raw.rstrip("/")
+    if not trimmed:
+        raise ValueError(f"Invalid static directory path: {rel!r}")
+    parts = PurePosixPath(trimmed).parts
+    if not parts:
+        raise ValueError(f"Invalid static directory path: {rel!r}")
+    for part in parts:
+        if not part or part in {".", ".."} or part.startswith("."):
+            raise ValueError(f"Unsafe static directory segment in {rel!r}: {part!r}")
+    top = parts[0].lower()
+    if top == "docs" and len(parts) == 1:
+        raise ValueError(
+            f"Static directory {rel!r} collides with reserved manual directory 'docs'; "
+            "use a subdirectory such as 'docs/static' or 'docs/reports'"
+        )
+    if top != "docs" and top in RESERVED_STATIC_TOP_LEVEL:
+        raise ValueError(
+            f"Static directory {rel!r} collides with reserved manual path {parts[0]!r}"
+        )
+    return "/".join(parts)
+
+
+def _check_no_ancestor_symlinks(path: Path, anchor: Path) -> None:
+    anchor_resolved = anchor.resolve()
+    rel = path.relative_to(anchor)
+    current = anchor
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Static path must not traverse a symlink: {current}")
+    if path.exists() and not path.resolve().is_relative_to(anchor_resolved):
+        raise ValueError(f"Static path escapes anchor {anchor}: {path}")
+
+
+def _validate_static_source(src: Path, workspace: Path) -> None:
+    if src.is_symlink():
+        raise ValueError(f"Static directory must not be a symlink: {src}")
+    _check_no_ancestor_symlinks(src, workspace)
+    if not src.exists() or not src.is_dir():
+        raise ValueError(f"Static directory does not exist or is not a directory: {src}")
+    for item in sorted(src.rglob("*")):
+        info = item.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"Static directory contains a symlink: {item}")
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"Static directory contains unsupported file type: {item}")
+        if info.st_nlink != 1:
+            raise ValueError(f"Static directory contains a hard link: {item}")
+
+
+def _copy_static_tree(src: Path, html_root: Path, dest_rel: str) -> None:
+    _validate_static_source(src, ROOT)
+    if html_root.is_symlink():
+        raise ValueError(f"Built manual HTML directory must not be a symlink: {html_root}")
+    html_lex = Path(os.path.abspath(html_root))
+    ws_lex = Path(os.path.abspath(ROOT))
+    if html_lex.is_relative_to(ws_lex):
+        _check_no_ancestor_symlinks(html_lex, ws_lex)
+    if not html_root.exists() or not html_root.is_dir():
+        raise ValueError(f"Built manual HTML directory does not exist: {html_root}")
+    html_resolved = html_root.resolve()
+    dest_root = (html_resolved / dest_rel).resolve()
+    if dest_root == html_resolved or not dest_root.is_relative_to(html_resolved):
+        raise ValueError(f"Static destination escapes HTML directory: {dest_rel!r}")
+    current = html_root
+    for part in PurePosixPath(dest_rel).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Refusing to traverse symlink in HTML destination: {current}")
+        if current.exists() and not current.is_dir():
+            raise ValueError(f"Static destination collides with existing file: {current}")
+    dest_root.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src.rglob("*")):
+        target = dest_root / item.relative_to(src)
+        if target.is_symlink():
+            raise ValueError(f"Refusing to traverse symlink in HTML destination: {target}")
+        if not target.parent.resolve().is_relative_to(html_resolved):
+            raise ValueError(f"Static target escapes HTML directory: {target}")
+        if item.is_dir():
+            if target.exists() and not target.is_dir():
+                raise ValueError(f"Static directory collides with file: {target}")
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            if target.exists():
+                if target.is_dir():
+                    raise ValueError(f"Static file collides with directory: {target}")
+                if target.lstat().st_nlink != 1:
+                    raise ValueError(f"Refusing hard link in HTML destination: {target}")
+                if target.read_bytes() != item.read_bytes():
+                    raise ValueError(
+                        f"Refusing to overwrite existing manual file with different bytes: {target}"
+                    )
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(item, target)
+
+
+def _stage_static_images(src: Path, source_root: Path, dest_rel: str) -> None:
+    """Copy non-hidden static image assets into Zensical source_dir so strict image checks pass."""
+    source_resolved = source_root.resolve()
+    dest_root = (source_resolved / dest_rel).resolve()
+    if dest_root == source_resolved or not dest_root.is_relative_to(source_resolved):
+        raise ValueError(f"Static destination escapes Zensical source directory: {dest_rel!r}")
+    for item in sorted(src.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(src)
+        if any(part.startswith(".") for part in rel.parts):
+            continue
+        if item.suffix.lower() not in STATIC_IMAGE_EXTENSIONS:
+            continue
+        target = dest_root / rel
+        if target.is_symlink() or not target.parent.resolve().is_relative_to(source_resolved):
+            raise ValueError(f"Static image target escapes source directory: {target}")
+        if target.exists():
+            if target.is_dir():
+                raise ValueError(f"Static image collides with source directory: {target}")
+            if target.lstat().st_nlink != 1:
+                raise ValueError(f"Refusing hard link in source directory: {target}")
+            if target.read_bytes() != item.read_bytes():
+                raise ValueError(f"Static image collides with source file: {target}")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item, target)
+
+
+def _check_prefix_conflicts(existing: list[str], candidate: str) -> None:
+    cand_lower = candidate.lower()
+    for prev in existing:
+        if prev == candidate:
+            continue
+        prev_lower = prev.lower()
+        if prev_lower == cand_lower:
+            raise ValueError(f"Case-colliding static directories: {prev!r} vs {candidate!r}")
+        if cand_lower.startswith(prev_lower + "/") or prev_lower.startswith(cand_lower + "/"):
+            raise ValueError(f"Overlapping static directories: {prev!r} vs {candidate!r}")
+
+
+def discover_static_dirs() -> tuple[list[tuple[Path, str]], list[str]]:
+    """Return (copy_specs, static_prefixes) from docs/static, manual.json, and env."""
+    copy_specs: list[tuple[Path, str]] = []
+    copy_seen: set[str] = set()
+    prefixes: list[str] = []
+
+    def add_prefix(rel: str) -> None:
+        _check_prefix_conflicts(prefixes, rel)
+        if rel not in prefixes:
+            prefixes.append(rel)
+
+    def maybe_add_copy(rel: str) -> None:
+        candidate = ROOT / rel
+        if candidate.is_symlink() or candidate.exists():
+            _validate_static_source(candidate, ROOT)
+            add_prefix(rel)
+            if rel not in copy_seen:
+                copy_seen.add(rel)
+                copy_specs.append((candidate, rel))
+
+    maybe_add_copy(DEFAULT_STATIC_DIR)
+
+    configured = CONFIG.get("static_dirs")
+    if configured is not None:
+        if not isinstance(configured, list) or not all(isinstance(x, str) for x in configured):
+            raise ValueError("tools/manual/manual.json static_dirs must be a list of strings")
+        for item in configured:
+            rel = _normalize_static_rel(item)
+            add_prefix(rel)
+            maybe_add_copy(rel)
+
+    env_raw = os.environ.get("MANUAL_STATIC_DIRS", "").strip()
+    if env_raw:
+        parsed = json.loads(env_raw)
+        if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+            raise ValueError("MANUAL_STATIC_DIRS must be a JSON array of relative paths")
+        for item in parsed:
+            rel = _normalize_static_rel(item)
+            add_prefix(rel)
+            maybe_add_copy(rel)
+
+    return copy_specs, prefixes
 
 
 def cell(text: object) -> str:
@@ -381,6 +617,7 @@ def build() -> None:
     version = os.environ.get("MANUAL_VERSION") or None
     edition = "release" if version else "development"
     docs_label = f"Docs: v{version}" if version else "Docs: development"
+    copy_specs, static_prefixes = discover_static_dirs()
 
     source = OUT / "source"
     if source.exists():
@@ -392,7 +629,7 @@ def build() -> None:
         paths.append("AGENTS.md")
     if (ROOT / "LICENSE").exists():
         paths.append("LICENSE")
-    paths += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "docs").glob("*.md"))]
+    paths += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "docs").glob("*.md"))]
 
     mapping = {p: p for p in paths}
     mapping["README.md"] = "overview.md"
@@ -415,23 +652,34 @@ def build() -> None:
         "generator": "zensical==" + installed_version("zensical"),
         "sources": {},
     }
+    if static_prefixes:
+        record["static_dirs"] = static_prefixes
 
     def rewrite_links(text: str, path: str, destination: str) -> str:
         def rewrite(match: re.Match[str]) -> str:
             target = match[1]
+            title = match[2]
             url = urlsplit(target)
             if url.scheme or url.netloc or url.path.startswith("/"):
                 return match[0]
             if not url.path:
                 if path == "README.md" and destination != "overview.md" and url.fragment:
-                    return f"](overview.md#{url.fragment})"
+                    return f"](overview.md#{url.fragment}{title})"
                 return match[0]
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), url.path))
             if resolved in targets:
                 relative = posixpath.relpath(
                     targets[resolved], posixpath.dirname(destination) or "."
                 )
-                return "](" + urlunsplit(("", "", relative, url.query, url.fragment)) + ")"
+                return "](" + urlunsplit(("", "", relative, url.query, url.fragment)) + title + ")"
+            if not url.path.lower().endswith(".md") and any(
+                resolved == prefix or resolved.startswith(prefix + "/")
+                for prefix in static_prefixes
+            ):
+                relative = posixpath.relpath(resolved, posixpath.dirname(destination) or ".")
+                if url.path.endswith("/") and relative != ".":
+                    relative += "/"
+                return "](" + urlunsplit(("", "", relative, url.query, url.fragment)) + title + ")"
             return (
                 "]("
                 + REPO_URL
@@ -440,10 +688,11 @@ def build() -> None:
                 + "/"
                 + resolved
                 + (("#" + url.fragment) if url.fragment else "")
+                + title
                 + ")"
             )
 
-        return re.sub(r"\]\(([^)\s]+)\)", rewrite, text)
+        return re.sub(r'\]\(([^)\s]+)((?:\s+(?:"[^"]*"|\'[^\']*\'))?)\)', rewrite, text)
 
     for path, destination in mapping.items():
         text = (ROOT / path).read_text()
@@ -486,6 +735,8 @@ def build() -> None:
     assets = source / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     (assets / "brand.css").write_bytes(load_brand_css())
+    for src, dest_rel in copy_specs:
+        _stage_static_images(src, source, dest_rel)
 
     mkdocs_yml = (ROOT / "tools/manual/mkdocs.yml").read_text()
     if "\nnav:" in mkdocs_yml:
@@ -512,6 +763,8 @@ def build() -> None:
     site_dir = OUT / "site"
     if site_dir.exists() and not html.exists():
         site_dir.rename(html)
+    for src, dest_rel in copy_specs:
+        _copy_static_tree(src, html, dest_rel)
     (html / "build.json").write_text(json.dumps(record, indent=2) + "\n")
 
 

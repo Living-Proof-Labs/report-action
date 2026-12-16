@@ -2,4 +2,4 @@
 
 Static reports from the `livingproof-results` golden fixtures.
 
-- <a href="reports/index.html">Open assembled fixture report</a>
+- [Open assembled fixture report](reports/index.html)
