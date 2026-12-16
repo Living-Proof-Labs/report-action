@@ -70,7 +70,20 @@ jobs:
           image-version: ${{ (matrix.artifact-mode == 'history-and-install' || matrix.artifact-mode == 'self-defaults') && '17.0.15' || '' }}
           output: ${{ runner.temp }}/livingproof-report-publish
           artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      # A name lookup straight after upload can miss the new artifact for a moment
+      # (release.yml settles and retries the same way).
       - name: Download the uploaded report by its expected name
+        id: report-name-first
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
+          path: ${{ runner.temp }}/downloaded-report
+      - name: Allow the name lookup to settle
+        if: steps.report-name-first.outcome == 'failure'
+        run: sleep 4
+      - name: Retry the download by name once
+        if: steps.report-name-first.outcome == 'failure'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
