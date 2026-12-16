@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        artifact-mode: [default, custom]
+        artifact-mode: [default, custom, history-and-install]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +59,13 @@ jobs:
       - name: Pull, assemble, and upload
         uses: ./
         with:
-          target: "${{ github.repository }}#${{ steps.stage.outputs.artifact-id }}"
+          target: ${{ matrix.artifact-mode == 'history-and-install' && github.repository || format('{0}#{1}', github.repository, steps.stage.outputs.artifact-id) }}
+          workflow: ${{ matrix.artifact-mode == 'history-and-install' && 'verify.yml' || '' }}
+          prefix: ${{ matrix.artifact-mode == 'history-and-install' && 'golden-results-' || '' }}
+          limit: ${{ matrix.artifact-mode == 'history-and-install' && '2' || '' }}
+          results-github-actions-version: ${{ matrix.artifact-mode == 'history-and-install' && '4.2.0' || '' }}
+          image: ${{ matrix.artifact-mode == 'history-and-install' && 'ghcr.io/living-proof-labs/livingproof' || '' }}
+          image-version: ${{ matrix.artifact-mode == 'history-and-install' && '17.0.15' || '' }}
           output: ${{ runner.temp }}/livingproof-report-publish
           artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       - name: Download the uploaded report by its expected name

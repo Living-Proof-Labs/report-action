@@ -56,8 +56,39 @@ case "$mode" in
     fi
     livingproof report assemble --results-dir "$results_dir" --output "$INPUT_OUTPUT"
     ;;
+  container)
+    resolved_image="${INPUT_IMAGE}"
+    if [[ -n "${INPUT_IMAGE_VERSION:-}" ]]; then
+      resolved_image="${resolved_image}:${INPUT_IMAGE_VERSION}"
+    fi
+    action_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    output_dir="$(dirname "$INPUT_OUTPUT")"
+    mkdir -p "$output_dir"
+    docker_args=(
+      run --rm
+      --entrypoint bash
+      -v "${tmp}:${tmp}"
+      -v "${action_dir}:/action:ro"
+      -e "RUNNER_TEMP=${tmp}"
+      -e "GH_TOKEN=${GH_TOKEN:-}"
+      -e "INPUT_TARGET=${INPUT_TARGET:-}"
+      -e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"
+      -e "INPUT_PREFIX=${INPUT_PREFIX:-}"
+      -e "INPUT_LIMIT=${INPUT_LIMIT:-}"
+      -e "INPUT_RESULTS_GITHUB_ACTIONS_VERSION=${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}"
+      -e "INPUT_REPORTER_VERSION=${INPUT_REPORTER_VERSION:-}"
+      -e "INPUT_RESULTS_VERSION=${INPUT_RESULTS_VERSION:-}"
+      -e "INPUT_OUTPUT=${INPUT_OUTPUT}"
+    )
+    if [[ "$output_dir" != "$tmp"* ]]; then
+      docker_args+=(-v "${output_dir}:${output_dir}")
+    fi
+    host_uid="$(id -u)"
+    host_gid="$(id -g)"
+    docker "${docker_args[@]}" "$resolved_image" -c "bash /action/run.sh pull && bash /action/run.sh assemble && chown -R ${host_uid}:${host_gid} \"${INPUT_OUTPUT}\" \"${results_dir}\""
+    ;;
   *)
-    printf 'usage: run.sh pull|assemble\n' >&2
+    printf 'usage: run.sh pull|assemble|container\n' >&2
     exit 2
     ;;
 esac
