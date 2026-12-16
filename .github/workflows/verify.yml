@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        artifact-mode: [default, custom, history-and-install, self-defaults]
+        artifact-mode: [default, custom, history-and-install, self-defaults, limit-history]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,26 +58,65 @@ jobs:
           source: ${{ steps.golden.outputs.source }}
           artifact-name: ${{ matrix.artifact-mode == 'self-defaults' && format('livingproof-results-{0}-{1}', github.run_id, github.run_attempt) || format('golden-results-{0}-{1}-{2}', matrix.artifact-mode, github.run_id, github.run_attempt) }}
           retention-days: '1'
+      # limit-history: each run uploads two fresh runs, then (on main, where the
+      # results-github-actions loader reads default-branch history) pulls release.yml
+      # history with limit 1, so the published index has an integer limit and a real
+      # run past it (more_available: true). PR and merge-queue runs are not
+      # default-branch history, so they only create and upload the runs.
+      - name: Create two fresh runs for the limit history
+        if: matrix.artifact-mode == 'limit-history'
+        id: fresh
+        env:
+          DEST: ${{ runner.temp }}/limit-history
+        run: |
+          python - <<'PY'
+          import os, pathlib, tempfile
+          import livingproof_results as lr
+          dest = pathlib.Path(os.environ["DEST"])
+          for part in ("a", "b"):
+              work = pathlib.Path(tempfile.mkdtemp())
+              lr.RunWriter(work / "run").finish(trial="report-action limit history", verdict="PASS")
+              lr.save_run(dest / part, work / "run")
+              lr.rebuild_index(dest / part)
+          PY
+          echo "a=$DEST/a" >> "$GITHUB_OUTPUT"
+          echo "b=$DEST/b" >> "$GITHUB_OUTPUT"
+      - name: Upload fresh run a for the limit history
+        if: matrix.artifact-mode == 'limit-history'
+        uses: Living-Proof-Labs/livingproof-results-github-actions@ee9a8dfdc258a5c13c23ceec730e94510dc0607f # v4.4.0
+        with:
+          source: ${{ steps.fresh.outputs.a }}
+          artifact-name: limit-history-${{ github.run_id }}-${{ github.run_attempt }}-a
+          retention-days: '7'
+      - name: Upload fresh run b for the limit history
+        if: matrix.artifact-mode == 'limit-history'
+        uses: Living-Proof-Labs/livingproof-results-github-actions@ee9a8dfdc258a5c13c23ceec730e94510dc0607f # v4.4.0
+        with:
+          source: ${{ steps.fresh.outputs.b }}
+          artifact-name: limit-history-${{ github.run_id }}-${{ github.run_attempt }}-b
+          retention-days: '7'
       - name: Pull, assemble, and upload
+        if: matrix.artifact-mode != 'limit-history' || github.event_name == 'push'
         uses: ./
         with:
-          target: ${{ (matrix.artifact-mode == 'history-and-install' || matrix.artifact-mode == 'self-defaults') && github.repository || format('{0}#{1}', github.repository, steps.stage.outputs.artifact-id) }}
-          workflow: ${{ matrix.artifact-mode == 'history-and-install' && 'verify.yml' || '' }}
-          prefix: ${{ matrix.artifact-mode == 'history-and-install' && 'golden-results-' || '' }}
-          limit: ${{ matrix.artifact-mode == 'history-and-install' && '2' || '' }}
+          target: ${{ (matrix.artifact-mode == 'history-and-install' || matrix.artifact-mode == 'self-defaults' || matrix.artifact-mode == 'limit-history') && github.repository || format('{0}#{1}', github.repository, steps.stage.outputs.artifact-id) }}
+          workflow: ${{ matrix.artifact-mode == 'history-and-install' && 'verify.yml' || matrix.artifact-mode == 'limit-history' && 'release.yml' || '' }}
+          prefix: ${{ matrix.artifact-mode == 'history-and-install' && 'golden-results-' || matrix.artifact-mode == 'limit-history' && 'limit-history-' || '' }}
+          limit: ${{ matrix.artifact-mode == 'history-and-install' && '2' || matrix.artifact-mode == 'limit-history' && '1' || '' }}
           results-github-actions-version: ${{ matrix.artifact-mode == 'history-and-install' && '4.2.0' || '' }}
           image: ${{ (matrix.artifact-mode == 'history-and-install' || matrix.artifact-mode == 'self-defaults') && 'ghcr.io/living-proof-labs/livingproof' || '' }}
           image-version: ${{ (matrix.artifact-mode == 'history-and-install' || matrix.artifact-mode == 'self-defaults') && '17.0.15' || '' }}
           output: ${{ runner.temp }}/livingproof-report-publish
-          artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+          artifact-name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || matrix.artifact-mode == 'limit-history' && format('limit-report-{0}-{1}', github.run_id, github.run_attempt) || '' }}
       # A name lookup straight after upload can miss the new artifact for a moment
       # (release.yml settles and retries the same way).
       - name: Download the uploaded report by its expected name
         id: report-name-first
+        if: matrix.artifact-mode != 'limit-history' || github.event_name == 'push'
         continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
+          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || matrix.artifact-mode == 'limit-history' && format('limit-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
           path: ${{ runner.temp }}/downloaded-report
       - name: Allow the name lookup to settle
         if: steps.report-name-first.outcome == 'failure'
@@ -86,9 +125,10 @@ jobs:
         if: steps.report-name-first.outcome == 'failure'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
+          name: ${{ matrix.artifact-mode == 'custom' && format('named-report-{0}-{1}', github.run_id, github.run_attempt) || matrix.artifact-mode == 'limit-history' && format('limit-report-{0}-{1}', github.run_id, github.run_attempt) || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}
           path: ${{ runner.temp }}/downloaded-report
       - name: Check the uploaded report
+        if: matrix.artifact-mode != 'limit-history'
         env:
           PUBLISH: ${{ runner.temp }}/downloaded-report
         run: |
@@ -98,6 +138,26 @@ jobs:
           run_id="$(python -c 'import livingproof_results; print(livingproof_results.GOLDEN_RUN_ID)')"
           test -n "$run_id"
           test -s "$PUBLISH/runs/$run_id/run.json"
+      - name: Check the limit history index
+        if: matrix.artifact-mode == 'limit-history' && github.event_name == 'push'
+        env:
+          PUBLISH: ${{ runner.temp }}/downloaded-report
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          test -s "$PUBLISH/index.html"
+          python - <<'PY'
+          import json, os, pathlib
+          import livingproof_results as lr
+          publish = pathlib.Path(os.environ["PUBLISH"])
+          index = json.loads((publish / "index.json").read_text())
+          print({k: index.get(k) for k in ("producer", "source", "limit", "count", "more_available")})
+          assert index["limit"] == 1, index["limit"]
+          assert index["count"] == 1 and len(index["runs"]) == 1, index["count"]
+          assert index["more_available"] is True, index["more_available"]
+          assert index["source"] == {"kind": "github-actions-artifacts", "location": os.environ["REPOSITORY"], "ref": "main"}, index["source"]
+          assert len(list((publish / "runs").iterdir())) >= 2
+          lr.assert_conforms(publish)
+          PY
   manual:
     if: github.event.action != 'closed'
     permissions:
