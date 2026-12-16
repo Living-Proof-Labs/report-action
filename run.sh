@@ -36,6 +36,18 @@ case "$mode" in
     if [[ -n "${INPUT_RESULTS_VERSION:-}" ]]; then
       install_specs+=("livingproof-results=$INPUT_RESULTS_VERSION")
     fi
+    if [[ -n "${INPUT_PACKAGES:-}" ]]; then
+      IFS=$' \t\n' read -r -d '' -a extra_packages <<<"$INPUT_PACKAGES" || true
+      for pkg_spec in "${extra_packages[@]+"${extra_packages[@]}"}"; do
+        if [[ -n "$pkg_spec" ]]; then
+          if [[ "$pkg_spec" == -* || "$pkg_spec" != *=* ]]; then
+            printf 'package spec must be NAME=VERSION: %s\n' "$pkg_spec" >&2
+            exit 1
+          fi
+          install_specs+=("$pkg_spec")
+        fi
+      done
+    fi
     if [[ ${#install_specs[@]} -gt 0 ]]; then
       livingproof install "${install_specs[@]}"
     fi
@@ -91,6 +103,7 @@ case "$mode" in
       -e "INPUT_RESULTS_GITHUB_ACTIONS_VERSION=${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}"
       -e "INPUT_REPORTER_VERSION=${INPUT_REPORTER_VERSION:-}"
       -e "INPUT_RESULTS_VERSION=${INPUT_RESULTS_VERSION:-}"
+      -e "INPUT_PACKAGES=${INPUT_PACKAGES:-}"
       -e "INPUT_OUTPUT=${INPUT_OUTPUT}"
     )
     if [[ "$output_dir" != "$tmp"* ]]; then

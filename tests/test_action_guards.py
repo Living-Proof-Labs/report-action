@@ -85,6 +85,18 @@ RUN_SH_LINES = [
     'if [[ -n "${INPUT_RESULTS_VERSION:-}" ]]; then',
     'install_specs+=("livingproof-results=$INPUT_RESULTS_VERSION")',
     "fi",
+    'if [[ -n "${INPUT_PACKAGES:-}" ]]; then',
+    "IFS=$' \\t\\n' read -r -d '' -a extra_packages <<<\"$INPUT_PACKAGES\" || true",
+    'for pkg_spec in "${extra_packages[@]+"${extra_packages[@]}"}"; do',
+    'if [[ -n "$pkg_spec" ]]; then',
+    'if [[ "$pkg_spec" == -* || "$pkg_spec" != *=* ]]; then',
+    "printf 'package spec must be NAME=VERSION: %s\\n' \"$pkg_spec\" >&2",
+    "exit 1",
+    "fi",
+    'install_specs+=("$pkg_spec")',
+    "fi",
+    "done",
+    "fi",
     "if [[ ${#install_specs[@]} -gt 0 ]]; then",
     'livingproof install "${install_specs[@]}"',
     "fi",
@@ -140,6 +152,7 @@ RUN_SH_LINES = [
     '-e "INPUT_RESULTS_GITHUB_ACTIONS_VERSION=${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}"',
     '-e "INPUT_REPORTER_VERSION=${INPUT_REPORTER_VERSION:-}"',
     '-e "INPUT_RESULTS_VERSION=${INPUT_RESULTS_VERSION:-}"',
+    '-e "INPUT_PACKAGES=${INPUT_PACKAGES:-}"',
     '-e "INPUT_OUTPUT=${INPUT_OUTPUT}"',
     ")",
     'if [[ "$output_dir" != "$tmp"* ]]; then',
@@ -274,6 +287,7 @@ def _base_env(tmp_path: Path, bin_dir: Path | None = None) -> dict[str, str]:
         "INPUT_RESULTS_GITHUB_ACTIONS_VERSION",
         "INPUT_REPORTER_VERSION",
         "INPUT_RESULTS_VERSION",
+        "INPUT_PACKAGES",
         "GH_TOKEN",
         "GITHUB_REPOSITORY",
         "GITHUB_WORKFLOW_REF",
@@ -320,7 +334,7 @@ def test_action_steps_are_pull_assemble_upload():
         "Assemble the report",
         "Upload the report",
     ]
-    _container_header, _container_body = steps[0]
+    _container_header, container_body = steps[0]
     pull_header, pull_body = steps[1]
     assemble_header, assemble_body = steps[2]
     _upload_header, upload_body = steps[3]
@@ -329,10 +343,12 @@ def test_action_steps_are_pull_assemble_upload():
     assert _step_run(pull_body) == 'bash "${{ github.action_path }}/run.sh" pull'
     assert _step_run(assemble_body) == 'bash "${{ github.action_path }}/run.sh" assemble'
     assert _step_run(upload_body) is None
+    assert "INPUT_PACKAGES: ${{ inputs.packages }}" in container_body
     assert "GH_TOKEN: ${{ github.token }}" in pull_body
     assert "INPUT_TARGET: ${{ inputs.target }}" in pull_body
     assert "INPUT_WORKFLOW: ${{ inputs.workflow }}" in pull_body
     assert "INPUT_PREFIX: ${{ inputs.prefix }}" in pull_body
+    assert "INPUT_PACKAGES: ${{ inputs.packages }}" in pull_body
     assert "INPUT_OUTPUT: ${{ inputs.output }}" in assemble_body
     assert (
         "uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
@@ -1285,6 +1301,8 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "target" in text
     assert "workflow" in text
     assert "prefix" in text
+    assert "packages" in text
+    assert "`NAME=VERSION`" in text
     assert "output" in text
     assert ".nojekyll" in text
     assert "RUNNER_TEMP" in text
@@ -1309,6 +1327,161 @@ def test_readme_states_the_skeleton_and_what_is_planned():
     assert "may allow" not in run_sh
     assert "mktemp" not in run_sh
     assert "chmod" not in run_sh
+
+
+def test_packages_input_is_optional_and_pinned_by_name_version():
+    action = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    packages = action["inputs"]["packages"]
+    assert packages["required"] is False
+    assert packages["default"] == ""
+    assert "NAME=VERSION" in packages["description"]
+    assert "livingproof install" in packages["description"]
+
+
+def test_run_sh_installs_packages_with_exact_versions(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_REPORTER_VERSION"] = "5.5.0"
+    env["INPUT_PACKAGES"] = "example-evaluator-view=1.2.3  other-view=4.5.6"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "install",
+            "livingproof-reporter=5.5.0",
+            "example-evaluator-view=1.2.3",
+            "other-view=4.5.6",
+        ],
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action#15",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ],
+    ]
+
+
+def test_run_sh_packages_supports_multiline_input(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_PACKAGES"] = "\n  example-evaluator-view=1.2.3\n  other-view=4.5.6\n"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture)[0] == [
+        "install",
+        "example-evaluator-view=1.2.3",
+        "other-view=4.5.6",
+    ]
+
+
+@pytest.mark.parametrize("value", [None, "", "   \n\t "])
+def test_run_sh_skips_install_when_packages_is_empty_or_whitespace(tmp_path, value):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    if value is not None:
+        env["INPUT_PACKAGES"] = value
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action#15",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_run_sh_packages_does_not_glob_expand(tmp_path):
+    (tmp_path / "pkg-a=1.0.0").write_text("x", encoding="utf-8")
+    (tmp_path / "pkg-b=1.0.0").write_text("y", encoding="utf-8")
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_PACKAGES"] = "pkg-*=1.0.0"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture)[0] == ["install", "pkg-*=1.0.0"]
+
+
+@pytest.mark.parametrize(
+    "bad_spec",
+    [
+        "example-evaluator-view",
+        "--index-url=https://example.invalid/simple",
+        "-e",
+        "good-pkg=1.0.0 unpinned-pkg",
+    ],
+)
+def test_run_sh_packages_refuses_unpinned_or_option_specs(tmp_path, bad_spec):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_PACKAGES"] = bad_spec
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 1
+    assert "package spec must be NAME=VERSION:" in completed.stderr
+    assert not capture.exists()
+
+
+def test_run_sh_install_failure_stops_before_load(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "args"
+    (bin_dir / "livingproof").write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
+        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n"
+        'if [ "$1" = "install" ]; then echo "install failed" >&2; exit 1; fi\n',
+        encoding="utf-8",
+    )
+    (bin_dir / "livingproof").chmod(0o755)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_PACKAGES"] = "example-evaluator-view=1.2.3"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 1
+    assert "install failed" in completed.stderr
+    assert _invocations(capture) == [["install", "example-evaluator-view=1.2.3"]]
+
+
+def test_run_sh_container_forwards_packages(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
+        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "docker").chmod(0o755)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    env["INPUT_IMAGE"] = "ghcr.io/living-proof-labs/livingproof"
+    env["INPUT_IMAGE_VERSION"] = "17.0.15"
+    env["INPUT_PACKAGES"] = "example-evaluator-view=1.2.3"
+    env["INPUT_OUTPUT"] = str(tmp_path / "publish")
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    invocations = _invocations(capture)
+    assert len(invocations) == 1
+    assert "INPUT_PACKAGES=example-evaluator-view=1.2.3" in invocations[0]
+
+
+def test_action_and_docs_never_name_a_specific_evaluator():
+    surfaces = [ACTION, RUN_SH, PYPROJECT, README, *sorted((ROOT / "docs").glob("*.md"))]
+    forbidden = ("livingproof-evaluator-mcp", "ai-agent")
+    hits = [
+        f"{path.relative_to(ROOT)} names {term}"
+        for path in surfaces
+        for term in forbidden
+        if term in path.read_text(encoding="utf-8")
+    ]
+    assert hits == []
 
 
 def test_artifact_name_is_optional_and_only_used_by_upload_artifact():

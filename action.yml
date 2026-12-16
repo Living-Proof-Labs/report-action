@@ -71,6 +71,13 @@ inputs:
       (for example, 17.0.15).
     required: false
     default: ""
+  packages:
+    description: >-
+      Space-separated NAME=VERSION package specs to install with livingproof
+      install before pulling runs and assembling the report. Empty keeps the
+      image versions.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -88,6 +95,7 @@ runs:
         INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
+        INPUT_PACKAGES: ${{ inputs.packages }}
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_IMAGE_VERSION: ${{ inputs.image-version }}
@@ -106,6 +114,7 @@ runs:
         INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
+        INPUT_PACKAGES: ${{ inputs.packages }}
       run: bash "${{ github.action_path }}/run.sh" pull
 
     - name: Assemble the report
