@@ -22,5 +22,6 @@ permissions and folder rules are on [Contracts](../contracts.md).
 
 - [Documentation home](https://docs.livingprooflabs.com/)
 - [Repository overview](../README.md)
+- [Fixture report gallery](gallery.md)
 - [Contribute](contribute.md)
 - [Help](../help.md)

@@ -31,6 +31,11 @@ tasks:
     desc: Build the repository manual
     cmds:
       - .venv-docs/bin/python tools/manual/build.py
+      - |
+        if [ -d docs/reports ]; then
+          mkdir -p artifacts/manual/html/docs/reports
+          cp -a docs/reports/. artifacts/manual/html/docs/reports/
+        fi
   manual:verify:
     desc: Verify the built repository manual
     cmds:
