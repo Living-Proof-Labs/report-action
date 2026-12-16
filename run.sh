@@ -15,6 +15,17 @@ results_dir="$tmp/livingproof-report-results"
 
 case "$mode" in
   pull)
+    workflow="${INPUT_WORKFLOW:-}"
+    prefix="${INPUT_PREFIX:-}"
+    if [[ -n "${GITHUB_REPOSITORY:-}" && "${INPUT_TARGET:-}" == "${GITHUB_REPOSITORY}" ]]; then
+      if [[ -z "$workflow" && "${GITHUB_WORKFLOW_REF:-}" == */.github/workflows/* ]]; then
+        workflow_ref_path="${GITHUB_WORKFLOW_REF%%@*}"
+        workflow="${workflow_ref_path##*/}"
+      fi
+      if [[ -z "$prefix" && -n "$workflow" ]]; then
+        prefix="livingproof-results-"
+      fi
+    fi
     install_specs=()
     if [[ -n "${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}" ]]; then
       install_specs+=("livingproof-results-github-actions=$INPUT_RESULTS_GITHUB_ACTIONS_VERSION")
@@ -29,11 +40,11 @@ case "$mode" in
       livingproof install "${install_specs[@]}"
     fi
     args=(results-github-actions load "$INPUT_TARGET")
-    if [[ -n "${INPUT_WORKFLOW:-}" ]]; then
-      args+=(--workflow "$INPUT_WORKFLOW")
+    if [[ -n "$workflow" ]]; then
+      args+=(--workflow "$workflow")
     fi
-    if [[ -n "${INPUT_PREFIX:-}" ]]; then
-      args+=(--prefix "$INPUT_PREFIX")
+    if [[ -n "$prefix" ]]; then
+      args+=(--prefix "$prefix")
     fi
     if [[ -n "${INPUT_LIMIT:-}" ]]; then
       args+=(--limit "$INPUT_LIMIT")
@@ -71,6 +82,8 @@ case "$mode" in
       -v "${action_dir}:/action:ro"
       -e "RUNNER_TEMP=${tmp}"
       -e "GH_TOKEN=${GH_TOKEN:-}"
+      -e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}"
+      -e "GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-}"
       -e "INPUT_TARGET=${INPUT_TARGET:-}"
       -e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"
       -e "INPUT_PREFIX=${INPUT_PREFIX:-}"

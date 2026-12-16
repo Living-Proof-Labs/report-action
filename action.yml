@@ -12,13 +12,15 @@ inputs:
   workflow:
     description: >-
       Workflow name, filename, or ID when target is owner/repo.
-      Empty skips the flag.
+      Empty defaults to the calling workflow file when target is the current
+      repository, and skips the flag for cross-repository targets.
     required: false
     default: ""
   prefix:
     description: >-
-      Artifact name prefix when loading the latest run of workflow.
-      Empty skips the flag.
+      Artifact name prefix when loading runs from workflow.
+      Empty defaults to livingproof-results- when target is the current
+      repository, and skips the flag for cross-repository targets.
     required: false
     default: ""
   limit:
