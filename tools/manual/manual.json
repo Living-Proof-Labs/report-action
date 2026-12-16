@@ -10,6 +10,9 @@
   "example_sections": [
     "Usage"
   ],
+  "static_dirs": [
+    "docs/reports"
+  ],
   "contract_see_also": [
     {
       "title": "Living Proof Reporter",
