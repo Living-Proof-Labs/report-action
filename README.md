@@ -35,7 +35,7 @@ This repository's verify workflow installs uv with the pinned `astral-sh/setup-u
 
 ## Usage
 
-The action calls `livingproof` on `PATH`. This job installs the packages at those floors, then puts that `livingproof` on `PATH` for the action step.
+The action calls `livingproof` on `PATH`, or runs inside a Living Proof container image when `image` is set. When reporting on the current repository, `workflow` and `prefix` default automatically so a job needs only `target` and `output` (plus `image` when running without a prior setup step):
 
 ```yaml
 permissions:
@@ -55,13 +55,15 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: Living-Proof-Labs/report-action@<ref>
         with:
-          target: owner/repo#artifact_id
-          workflow: ""
-          prefix: ""
+          target: ${{ github.repository }}
           output: report
 ```
 
-`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when `workflow` is set. `workflow` and `prefix` are that command's optional flags. An empty value omits the flag. `output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
+`target` is `load`'s TARGET: `owner/repo#artifact_id`, or `owner/repo` when loading workflow runs. `workflow` and `prefix` are optional. When `target` is the current repository (`${{ github.repository }}`) and `workflow` is empty, `workflow` defaults to the calling workflow's file; when `prefix` is empty alongside a resolved or explicit `workflow`, `prefix` defaults to `livingproof-results-` (the default artifact prefix of `livingproof-results-github-actions`). Explicit `workflow` and `prefix` values always win, and cross-repository or `owner/repo#artifact_id` targets leave empty values omitted so they behave unchanged. `limit` defaults to the loader default (`1`) when empty.
+
+`image` and `image-version` optionally run `livingproof` inside a Living Proof container image (for example `ghcr.io/living-proof-labs/livingproof` with `image-version: 17.0.15`). `results-github-actions-version`, `reporter-version`, and `results-version` install exact package versions with `livingproof install` before pulling runs when set; they default to `""` to keep the image's versions, so callers normally leave them unset.
+
+`output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
 
 Omit `artifact-name` or leave it empty to keep `livingproof-report-<run id>-<run attempt>`. For matrix jobs, give each report a unique name, for example `artifact-name: report-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}`. Hidden files are included so `.nojekyll` is in the artifact.
 

@@ -64,6 +64,17 @@ RUN_SH_LINES = [
     'results_dir="$tmp/livingproof-report-results"',
     'case "$mode" in',
     "pull)",
+    'workflow="${INPUT_WORKFLOW:-}"',
+    'prefix="${INPUT_PREFIX:-}"',
+    'if [[ -n "${GITHUB_REPOSITORY:-}" && "${INPUT_TARGET:-}" == "${GITHUB_REPOSITORY}" ]]; then',
+    'if [[ -z "$workflow" && "${GITHUB_WORKFLOW_REF:-}" == */.github/workflows/* ]]; then',
+    'workflow_ref_path="${GITHUB_WORKFLOW_REF%%@*}"',
+    'workflow="${workflow_ref_path##*/}"',
+    "fi",
+    'if [[ -z "$prefix" && -n "$workflow" ]]; then',
+    'prefix="livingproof-results-"',
+    "fi",
+    "fi",
     "install_specs=()",
     'if [[ -n "${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}" ]]; then',
     'install_specs+=("livingproof-results-github-actions=$INPUT_RESULTS_GITHUB_ACTIONS_VERSION")',
@@ -78,11 +89,11 @@ RUN_SH_LINES = [
     'livingproof install "${install_specs[@]}"',
     "fi",
     'args=(results-github-actions load "$INPUT_TARGET")',
-    'if [[ -n "${INPUT_WORKFLOW:-}" ]]; then',
-    'args+=(--workflow "$INPUT_WORKFLOW")',
+    'if [[ -n "$workflow" ]]; then',
+    'args+=(--workflow "$workflow")',
     "fi",
-    'if [[ -n "${INPUT_PREFIX:-}" ]]; then',
-    'args+=(--prefix "$INPUT_PREFIX")',
+    'if [[ -n "$prefix" ]]; then',
+    'args+=(--prefix "$prefix")',
     "fi",
     'if [[ -n "${INPUT_LIMIT:-}" ]]; then',
     'args+=(--limit "$INPUT_LIMIT")',
@@ -120,6 +131,8 @@ RUN_SH_LINES = [
     '-v "${action_dir}:/action:ro"',
     '-e "RUNNER_TEMP=${tmp}"',
     '-e "GH_TOKEN=${GH_TOKEN:-}"',
+    '-e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}"',
+    '-e "GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-}"',
     '-e "INPUT_TARGET=${INPUT_TARGET:-}"',
     '-e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"',
     '-e "INPUT_PREFIX=${INPUT_PREFIX:-}"',
@@ -250,7 +263,21 @@ def _invocations(capture: Path) -> list[list[str]]:
 
 def _base_env(tmp_path: Path, bin_dir: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    for name in ("INPUT_TARGET", "INPUT_WORKFLOW", "INPUT_PREFIX", "INPUT_OUTPUT", "GH_TOKEN"):
+    for name in (
+        "INPUT_TARGET",
+        "INPUT_WORKFLOW",
+        "INPUT_PREFIX",
+        "INPUT_LIMIT",
+        "INPUT_OUTPUT",
+        "INPUT_IMAGE",
+        "INPUT_IMAGE_VERSION",
+        "INPUT_RESULTS_GITHUB_ACTIONS_VERSION",
+        "INPUT_REPORTER_VERSION",
+        "INPUT_RESULTS_VERSION",
+        "GH_TOKEN",
+        "GITHUB_REPOSITORY",
+        "GITHUB_WORKFLOW_REF",
+    ):
         env.pop(name, None)
     env["RUNNER_TEMP"] = str(tmp_path)
     if bin_dir is not None:
@@ -890,6 +917,129 @@ def test_run_sh_installs_exact_versions_before_pull(tmp_path):
             str(tmp_path / "livingproof-report-results"),
         ],
     ]
+
+
+def test_run_sh_defaults_workflow_and_prefix_for_current_repository(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["GITHUB_REPOSITORY"] = "Living-Proof-Labs/verification-report-template"
+    env["GITHUB_WORKFLOW_REF"] = (
+        "Living-Proof-Labs/verification-report-template/.github/workflows/"
+        "verify-and-report.yml@refs/heads/main"
+    )
+    env["INPUT_TARGET"] = "Living-Proof-Labs/verification-report-template"
+    env["INPUT_WORKFLOW"] = ""
+    env["INPUT_PREFIX"] = ""
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/verification-report-template",
+            "--workflow",
+            "verify-and-report.yml",
+            "--prefix",
+            "livingproof-results-",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_run_sh_explicit_workflow_and_prefix_override_defaults(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["GITHUB_REPOSITORY"] = "Living-Proof-Labs/report-action"
+    env["GITHUB_WORKFLOW_REF"] = (
+        "Living-Proof-Labs/report-action/.github/workflows/verify.yml@refs/heads/main"
+    )
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action"
+    env["INPUT_WORKFLOW"] = "custom.yml"
+    env["INPUT_PREFIX"] = "golden-results-"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action",
+            "--workflow",
+            "custom.yml",
+            "--prefix",
+            "golden-results-",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_run_sh_leaves_cross_repo_and_artifact_targets_unchanged(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["GITHUB_REPOSITORY"] = "Living-Proof-Labs/report-action"
+    env["GITHUB_WORKFLOW_REF"] = (
+        "Living-Proof-Labs/report-action/.github/workflows/verify.yml@refs/heads/main"
+    )
+    env["INPUT_WORKFLOW"] = ""
+    env["INPUT_PREFIX"] = ""
+
+    env["INPUT_TARGET"] = "Living-Proof-Labs/other-repo"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/other-repo",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+    capture.unlink()
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/report-action#15",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_run_sh_container_forwards_github_context(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
+        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "docker").chmod(0o755)
+    env = _base_env(tmp_path, bin_dir)
+    env["GITHUB_REPOSITORY"] = "Living-Proof-Labs/report-action"
+    env["GITHUB_WORKFLOW_REF"] = (
+        "Living-Proof-Labs/report-action/.github/workflows/verify.yml@refs/heads/main"
+    )
+    env["INPUT_TARGET"] = "Living-Proof-Labs/report-action"
+    env["INPUT_IMAGE"] = "ghcr.io/living-proof-labs/livingproof"
+    env["INPUT_IMAGE_VERSION"] = "17.0.15"
+    env["INPUT_OUTPUT"] = str(tmp_path / "publish")
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    invocations = _invocations(capture)
+    assert len(invocations) == 1
+    docker_args = invocations[0]
+    assert "GITHUB_REPOSITORY=Living-Proof-Labs/report-action" in docker_args
+    assert (
+        "GITHUB_WORKFLOW_REF="
+        "Living-Proof-Labs/report-action/.github/workflows/verify.yml@refs/heads/main"
+    ) in docker_args
 
 
 def test_assemble_targets_the_caller_output(tmp_path):
