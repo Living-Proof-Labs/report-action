@@ -37,10 +37,10 @@ case "$mode" in
       install_specs+=("livingproof-results=$INPUT_RESULTS_VERSION")
     fi
     if [[ -n "${INPUT_PACKAGES:-}" ]]; then
-      IFS=$' \t\n' read -r -d '' -a extra_packages <<<"$INPUT_PACKAGES" || true
+      IFS=$' \t\r\n' read -r -d '' -a extra_packages <<<"$INPUT_PACKAGES" || true
       for pkg_spec in "${extra_packages[@]+"${extra_packages[@]}"}"; do
         if [[ -n "$pkg_spec" ]]; then
-          if [[ "$pkg_spec" == -* || "$pkg_spec" != *=* ]]; then
+          if [[ "$pkg_spec" == -* || "$pkg_spec" != ?*=?* ]]; then
             printf 'package spec must be NAME=VERSION: %s\n' "$pkg_spec" >&2
             exit 1
           fi

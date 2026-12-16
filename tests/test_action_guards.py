@@ -86,10 +86,10 @@ RUN_SH_LINES = [
     'install_specs+=("livingproof-results=$INPUT_RESULTS_VERSION")',
     "fi",
     'if [[ -n "${INPUT_PACKAGES:-}" ]]; then',
-    "IFS=$' \\t\\n' read -r -d '' -a extra_packages <<<\"$INPUT_PACKAGES\" || true",
+    "IFS=$' \\t\\r\\n' read -r -d '' -a extra_packages <<<\"$INPUT_PACKAGES\" || true",
     'for pkg_spec in "${extra_packages[@]+"${extra_packages[@]}"}"; do',
     'if [[ -n "$pkg_spec" ]]; then',
-    'if [[ "$pkg_spec" == -* || "$pkg_spec" != *=* ]]; then',
+    'if [[ "$pkg_spec" == -* || "$pkg_spec" != ?*=?* ]]; then',
     "printf 'package spec must be NAME=VERSION: %s\\n' \"$pkg_spec\" >&2",
     "exit 1",
     "fi",
@@ -1363,11 +1363,11 @@ def test_run_sh_installs_packages_with_exact_versions(tmp_path):
     ]
 
 
-def test_run_sh_packages_supports_multiline_input(tmp_path):
+def test_run_sh_packages_supports_multiline_and_crlf_input(tmp_path):
     bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
     env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
-    env["INPUT_PACKAGES"] = "\n  example-evaluator-view=1.2.3\n  other-view=4.5.6\n"
+    env["INPUT_PACKAGES"] = "\r\n  example-evaluator-view=1.2.3\r\n  other-view=4.5.6\r\n"
     completed = _run("pull", env, tmp_path)
     assert completed.returncode == 0, completed.stderr
     assert _invocations(capture)[0] == [
@@ -1377,7 +1377,7 @@ def test_run_sh_packages_supports_multiline_input(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("value", [None, "", "   \n\t "])
+@pytest.mark.parametrize("value", [None, "", "   \r\n\t "])
 def test_run_sh_skips_install_when_packages_is_empty_or_whitespace(tmp_path, value):
     bin_dir, capture = _fake_livingproof(tmp_path)
     env = _base_env(tmp_path, bin_dir)
@@ -1413,6 +1413,8 @@ def test_run_sh_packages_does_not_glob_expand(tmp_path):
     "bad_spec",
     [
         "example-evaluator-view",
+        "=1.0.0",
+        "example-evaluator-view=",
         "--index-url=https://example.invalid/simple",
         "-e",
         "good-pkg=1.0.0 unpinned-pkg",
@@ -1453,9 +1455,7 @@ def test_run_sh_install_failure_stops_before_load(tmp_path):
 def test_run_sh_container_forwards_packages(tmp_path):
     bin_dir, capture = _fake_livingproof(tmp_path)
     (bin_dir / "docker").write_text(
-        "#!/bin/sh\n"
-        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
-        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n",
+        '#!/bin/sh\nprintf \'%s\\0\' "$@" > "$CAPTURE_ARGS"\n',
         encoding="utf-8",
     )
     (bin_dir / "docker").chmod(0o755)
@@ -1463,13 +1463,13 @@ def test_run_sh_container_forwards_packages(tmp_path):
     env["INPUT_TARGET"] = "Living-Proof-Labs/report-action#15"
     env["INPUT_IMAGE"] = "ghcr.io/living-proof-labs/livingproof"
     env["INPUT_IMAGE_VERSION"] = "17.0.15"
-    env["INPUT_PACKAGES"] = "example-evaluator-view=1.2.3"
+    env["INPUT_PACKAGES"] = "example-evaluator-view=1.2.3\nother-view=4.5.6"
     env["INPUT_OUTPUT"] = str(tmp_path / "publish")
     completed = _run("container", env, tmp_path)
     assert completed.returncode == 0, completed.stderr
-    invocations = _invocations(capture)
-    assert len(invocations) == 1
-    assert "INPUT_PACKAGES=example-evaluator-view=1.2.3" in invocations[0]
+    raw_args = capture.read_bytes().split(b"\0")[:-1]
+    docker_args = [arg.decode("utf-8") for arg in raw_args]
+    assert "INPUT_PACKAGES=example-evaluator-view=1.2.3\nother-view=4.5.6" in docker_args
 
 
 def test_action_and_docs_never_name_a_specific_evaluator():
