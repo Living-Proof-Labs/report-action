@@ -11,11 +11,12 @@ What exists:
 - **Pull.** `livingproof results-github-actions load`, from [livingproof-results-github-actions](https://github.com/Living-Proof-Labs/livingproof-results-github-actions). The action passes that command's own options through. It does not choose artifacts itself.
 - **Assemble.** `livingproof report assemble`, from [livingproof-reporter](https://github.com/Living-Proof-Labs/livingproof-reporter). The action calls it. It does not write `index.json` or copy viewer files itself.
 - **Upload.** The publish folder, as a workflow artifact (`actions/upload-artifact`).
+- **Pages deploy, in the calling workflow.** The publish folder is a complete static site. Callers deploy it with the official `actions/upload-pages-artifact` and `actions/deploy-pages`, as [verification-report-template](https://github.com/Living-Proof-Labs/verification-report-template/blob/main/.github/workflows/verify-and-report.yml) does on each push to its default branch. See [Deploy to GitHub Pages](#deploy-to-github-pages).
 
 What is planned, and not in this skeleton:
 
-- Pages deploy
 - A schedule
+- History that outlives the retained results artifacts. Each report loads only the artifacts GitHub Actions still keeps, so an expired or deleted artifact drops its run from the next deploy.
 
 ## Permissions
 
@@ -66,6 +67,55 @@ jobs:
 `output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
 
 Omit `artifact-name` or leave it empty to keep `livingproof-report-<run id>-<run attempt>`. For matrix jobs, give each report a unique name, for example `artifact-name: report-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}`. Hidden files are included so `.nojekyll` is in the artifact.
+
+## Deploy to GitHub Pages
+
+This action stops at the uploaded publish folder. To put that folder on GitHub Pages, package it in the same job and deploy it from a separate job. Only the deploy job gets `pages: write` and `id-token: write`; the report job keeps `contents: read` and `actions: read`. This is the setup [verification-report-template](https://github.com/Living-Proof-Labs/verification-report-template/blob/main/.github/workflows/verify-and-report.yml) runs live:
+
+```yaml
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    outputs:
+      pages-artifact-id: ${{ steps.pages.outputs.artifact_id }}
+    steps:
+      # ... save this run's results first ...
+      - uses: Living-Proof-Labs/report-action@<ref>
+        with:
+          target: ${{ github.repository }}
+          limit: '20'
+          output: ${{ runner.temp }}/livingproof-report
+          image: ghcr.io/living-proof-labs/livingproof:<version>
+      - id: pages
+        uses: actions/upload-pages-artifact@<full sha> # vX.Y.Z
+        with:
+          path: ${{ runner.temp }}/livingproof-report
+          include-hidden-files: true
+  deploy:
+    needs: report
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@<full sha> # vX.Y.Z
+```
+
+History comes from `limit`: `load` reads up to that many recent default-branch runs (pull request runs are left out by default), and the published `index.json` records the limit and whether more runs were available. History lasts only as long as the results artifacts are kept (`retention-days` on the save step, or the repository default).
 
 ## Assemble
 
