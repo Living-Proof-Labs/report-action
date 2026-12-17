@@ -35,9 +35,9 @@ jobs:
           persist-credentials: false
       - name: Find the latest published release
         id: release
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@7d4190629b28fea1f8a0f06908ad7fd23e6a4d3b # v2.4.3
       - name: Assemble the released manual and open PR previews
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@7d4190629b28fea1f8a0f06908ad7fd23e6a4d3b # v2.4.3
         with:
           preview-workflow: verify.yml
           release-workflow: release.yml
