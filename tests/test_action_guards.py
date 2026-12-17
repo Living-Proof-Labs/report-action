@@ -513,7 +513,6 @@ def _without_deploy_docs_allowance(text: str) -> str:
         not in {
             _STALE_DEPLOY_SUMMARY,
             "pages: write",
-            "uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0",
         }
     ]
     return text.replace(job, "".join(kept), 1)
