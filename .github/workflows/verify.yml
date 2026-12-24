@@ -53,7 +53,7 @@ jobs:
           echo "source=$DEST" >> "$GITHUB_OUTPUT"
       - name: Stage and upload the golden results
         id: stage
-        uses: Living-Proof-Labs/livingproof-results-github-actions@d60f5a2276cf0dc974f33ec7bd8fc90ae2d01049 # v4.8.2
+        uses: Living-Proof-Labs/livingproof-results-github-actions@217711b81e30d9f78c00c890e41d40591ec57489 # v4.8.5
         with:
           source: ${{ steps.golden.outputs.source }}
           artifact-name: ${{ matrix.artifact-mode == 'self-defaults' && format('livingproof-results-{0}-{1}', github.run_id, github.run_attempt) || format('golden-results-{0}-{1}-{2}', matrix.artifact-mode, github.run_id, github.run_attempt) }}
@@ -83,14 +83,14 @@ jobs:
           echo "b=$DEST/b" >> "$GITHUB_OUTPUT"
       - name: Upload fresh run a for the limit history
         if: matrix.artifact-mode == 'limit-history'
-        uses: Living-Proof-Labs/livingproof-results-github-actions@d60f5a2276cf0dc974f33ec7bd8fc90ae2d01049 # v4.8.2
+        uses: Living-Proof-Labs/livingproof-results-github-actions@217711b81e30d9f78c00c890e41d40591ec57489 # v4.8.5
         with:
           source: ${{ steps.fresh.outputs.a }}
           artifact-name: limit-history-${{ github.run_id }}-${{ github.run_attempt }}-a
           retention-days: '7'
       - name: Upload fresh run b for the limit history
         if: matrix.artifact-mode == 'limit-history'
-        uses: Living-Proof-Labs/livingproof-results-github-actions@d60f5a2276cf0dc974f33ec7bd8fc90ae2d01049 # v4.8.2
+        uses: Living-Proof-Labs/livingproof-results-github-actions@217711b81e30d9f78c00c890e41d40591ec57489 # v4.8.5
         with:
           source: ${{ steps.fresh.outputs.b }}
           artifact-name: limit-history-${{ github.run_id }}-${{ github.run_attempt }}-b
@@ -257,7 +257,7 @@ jobs:
           PY
       - name: Stage and upload the mock Results
         id: stage
-        uses: Living-Proof-Labs/livingproof-results-github-actions@d60f5a2276cf0dc974f33ec7bd8fc90ae2d01049 # v4.8.2
+        uses: Living-Proof-Labs/livingproof-results-github-actions@217711b81e30d9f78c00c890e41d40591ec57489 # v4.8.5
         with:
           source: ${{ steps.mock.outputs.source }}
           artifact-name: mock-view-results-${{ github.run_id }}-${{ github.run_attempt }}
