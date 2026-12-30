@@ -59,22 +59,51 @@ REPORTING = (
 # The only extra commands refuse an empty output, a symlink, and a file.
 RUN_SH_LINES = [
     "set -euo pipefail",
-    'mode="${1:?usage: run.sh pull|assemble}"',
+    'mode="${1:?usage: run.sh pull|assemble|container}"',
     'tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"',
     'results_dir="$tmp/livingproof-report-results"',
+    "validate_inputs() {",
+    'local target="${INPUT_TARGET:-}"',
+    'local local_dir="${INPUT_RESULTS_DIR:-}"',
+    'local rebuild_index="${INPUT_REBUILD_INDEX:-}"',
+    'local include_wd="${INPUT_INCLUDE_WORKFLOW_DISPATCH:-}"',
+    'if [[ "$rebuild_index" != "" && "$rebuild_index" != "true" && "$rebuild_index" != "false" ]]; then',
+    "printf 'rebuild-index must be true or false: %s\\n' \"$rebuild_index\" >&2",
+    "exit 1",
+    "fi",
+    'if [[ "$include_wd" != "" && "$include_wd" != "true" && "$include_wd" != "false" ]]; then',
+    "printf 'include-workflow-dispatch must be true or false: %s\\n' \"$include_wd\" >&2",
+    "exit 1",
+    "fi",
+    'if [[ -n "$target" && -n "$local_dir" ]]; then',
+    "printf 'provide either target or results-dir, not both\\n' >&2",
+    "exit 1",
+    "fi",
+    'if [[ -z "$target" && -z "$local_dir" ]]; then',
+    "printf 'provide target or results-dir\\n' >&2",
+    "exit 1",
+    "fi",
+    'if [[ -n "$local_dir" ]]; then',
+    'if [[ -n "${INPUT_WORKFLOW:-}" || -n "${INPUT_PREFIX:-}" || -n "${INPUT_LIMIT:-}" || "$include_wd" == "true" ]]; then',
+    "printf 'workflow, prefix, limit, and include-workflow-dispatch only apply when target is set\\n' >&2",
+    "exit 1",
+    "fi",
+    'if [[ -L "$local_dir" ]]; then',
+    "printf 'results-dir %s is a symlink\\n' \"$local_dir\" >&2",
+    "exit 1",
+    "fi",
+    'if [[ ! -d "$local_dir" ]]; then',
+    "printf 'results-dir %s is not an existing directory\\n' \"$local_dir\" >&2",
+    "exit 1",
+    "fi",
+    'elif [[ "$rebuild_index" == "true" ]]; then',
+    "printf 'rebuild-index only applies when results-dir is set\\n' >&2",
+    "exit 1",
+    "fi",
+    "}",
     'case "$mode" in',
     "pull)",
-    'workflow="${INPUT_WORKFLOW:-}"',
-    'prefix="${INPUT_PREFIX:-}"',
-    'if [[ -n "${GITHUB_REPOSITORY:-}" && "${INPUT_TARGET:-}" == "${GITHUB_REPOSITORY}" ]]; then',
-    'if [[ -z "$workflow" && "${GITHUB_WORKFLOW_REF:-}" == */.github/workflows/* ]]; then',
-    'workflow_ref_path="${GITHUB_WORKFLOW_REF%%@*}"',
-    'workflow="${workflow_ref_path##*/}"',
-    "fi",
-    'if [[ -z "$prefix" && -n "$workflow" ]]; then',
-    'prefix="livingproof-results-"',
-    "fi",
-    "fi",
+    "validate_inputs",
     "install_specs=()",
     'if [[ -n "${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}" ]]; then',
     'install_specs+=("livingproof-results-github-actions=$INPUT_RESULTS_GITHUB_ACTIONS_VERSION")',
@@ -100,6 +129,22 @@ RUN_SH_LINES = [
     "if [[ ${#install_specs[@]} -gt 0 ]]; then",
     'livingproof install "${install_specs[@]}"',
     "fi",
+    'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
+    'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
+    'livingproof results index rebuild --store "$INPUT_RESULTS_DIR"',
+    "fi",
+    "else",
+    'workflow="${INPUT_WORKFLOW:-}"',
+    'prefix="${INPUT_PREFIX:-}"',
+    'if [[ -n "${GITHUB_REPOSITORY:-}" && "${INPUT_TARGET:-}" == "${GITHUB_REPOSITORY}" ]]; then',
+    'if [[ -z "$workflow" && "${GITHUB_WORKFLOW_REF:-}" == */.github/workflows/* ]]; then',
+    'workflow_ref_path="${GITHUB_WORKFLOW_REF%%@*}"',
+    'workflow="${workflow_ref_path##*/}"',
+    "fi",
+    'if [[ -z "$prefix" && -n "$workflow" ]]; then',
+    'prefix="livingproof-results-"',
+    "fi",
+    "fi",
     'args=(results-github-actions load "$INPUT_TARGET")',
     'if [[ -n "$workflow" ]]; then',
     'args+=(--workflow "$workflow")',
@@ -110,8 +155,12 @@ RUN_SH_LINES = [
     'if [[ -n "${INPUT_LIMIT:-}" ]]; then',
     'args+=(--limit "$INPUT_LIMIT")',
     "fi",
+    'if [[ "${INPUT_INCLUDE_WORKFLOW_DISPATCH:-}" == "true" ]]; then',
+    "args+=(--include-workflow-dispatch)",
+    "fi",
     'args+=(--output "$results_dir")',
     'livingproof "${args[@]}"',
+    "fi",
     ";;",
     "assemble)",
     'if [[ -z "${INPUT_OUTPUT}" ]]; then',
@@ -126,9 +175,21 @@ RUN_SH_LINES = [
     "printf 'output %s is a file\\n' \"$INPUT_OUTPUT\" >&2",
     "exit 1",
     "fi",
-    'livingproof report assemble --results-dir "$results_dir" --output "$INPUT_OUTPUT"',
+    'selected_results_dir="${INPUT_RESULTS_DIR:-$results_dir}"',
+    'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
+    'if [[ -L "$selected_results_dir" ]]; then',
+    "printf 'results-dir %s is a symlink\\n' \"$selected_results_dir\" >&2",
+    "exit 1",
+    "fi",
+    'if [[ ! -d "$selected_results_dir" ]]; then',
+    "printf 'results-dir %s is not an existing directory\\n' \"$selected_results_dir\" >&2",
+    "exit 1",
+    "fi",
+    "fi",
+    'livingproof report assemble --results-dir "$selected_results_dir" --output "$INPUT_OUTPUT"',
     ";;",
     "container)",
+    "validate_inputs",
     'resolved_image="${INPUT_IMAGE}"',
     'if [[ -n "${INPUT_IMAGE_VERSION:-}" ]]; then',
     'resolved_image="${resolved_image}:${INPUT_IMAGE_VERSION}"',
@@ -136,6 +197,8 @@ RUN_SH_LINES = [
     'action_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
     'output_dir="$(dirname "$INPUT_OUTPUT")"',
     'mkdir -p "$output_dir"',
+    'host_uid="$(id -u)"',
+    'host_gid="$(id -g)"',
     "docker_args=(",
     "run --rm",
     "--entrypoint bash",
@@ -146,21 +209,41 @@ RUN_SH_LINES = [
     '-e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}"',
     '-e "GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-}"',
     '-e "INPUT_TARGET=${INPUT_TARGET:-}"',
+    '-e "INPUT_RESULTS_DIR=${INPUT_RESULTS_DIR:-}"',
+    '-e "INPUT_REBUILD_INDEX=${INPUT_REBUILD_INDEX:-}"',
     '-e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"',
     '-e "INPUT_PREFIX=${INPUT_PREFIX:-}"',
     '-e "INPUT_LIMIT=${INPUT_LIMIT:-}"',
+    '-e "INPUT_INCLUDE_WORKFLOW_DISPATCH=${INPUT_INCLUDE_WORKFLOW_DISPATCH:-}"',
     '-e "INPUT_RESULTS_GITHUB_ACTIONS_VERSION=${INPUT_RESULTS_GITHUB_ACTIONS_VERSION:-}"',
     '-e "INPUT_REPORTER_VERSION=${INPUT_REPORTER_VERSION:-}"',
     '-e "INPUT_RESULTS_VERSION=${INPUT_RESULTS_VERSION:-}"',
     '-e "INPUT_PACKAGES=${INPUT_PACKAGES:-}"',
     '-e "INPUT_OUTPUT=${INPUT_OUTPUT}"',
+    '-e "DEFAULT_RESULTS_DIR=${results_dir}"',
+    '-e "HOST_UID=${host_uid}"',
+    '-e "HOST_GID=${host_gid}"',
     ")",
-    'if [[ "$output_dir" != "$tmp"* ]]; then',
+    'if [[ "$output_dir" != "$tmp" && "$output_dir" != "${tmp}/"* ]]; then',
     'docker_args+=(-v "${output_dir}:${output_dir}")',
     "fi",
-    'host_uid="$(id -u)"',
-    'host_gid="$(id -g)"',
-    'docker "${docker_args[@]}" "$resolved_image" -c "bash /action/run.sh pull && bash /action/run.sh assemble && chown -R ${host_uid}:${host_gid} \\"${INPUT_OUTPUT}\\" \\"${results_dir}\\""',
+    'if [[ -n "${INPUT_RESULTS_DIR:-}" && "$INPUT_RESULTS_DIR" != "$tmp" && "$INPUT_RESULTS_DIR" != "${tmp}/"* ]]; then',
+    'mount_mode=":ro"',
+    'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
+    'mount_mode=""',
+    "fi",
+    'docker_args+=(-v "${INPUT_RESULTS_DIR}:${INPUT_RESULTS_DIR}${mount_mode}")',
+    "fi",
+    'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
+    'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
+    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" && chown "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"\'',
+    "else",
+    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"\'',
+    "fi",
+    "else",
+    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" "$DEFAULT_RESULTS_DIR"\'',
+    "fi",
+    'docker "${docker_args[@]}" "$resolved_image" -c "$docker_cmd"',
     ";;",
     "*)",
     "printf 'usage: run.sh pull|assemble|container\\n' >&2",
@@ -1513,3 +1596,150 @@ def test_bytecode_stays_untracked():
         if name.endswith(b".pyc") or b"__pycache__/" in name
     ]
     assert bad == []
+
+
+def test_run_sh_forwards_include_workflow_dispatch(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_TARGET"] = "Living-Proof-Labs/livingproof-sim-gazebo"
+    env["INPUT_WORKFLOW"] = "scenarios.yml"
+    env["INPUT_INCLUDE_WORKFLOW_DISPATCH"] = "true"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        [
+            "results-github-actions",
+            "load",
+            "Living-Proof-Labs/livingproof-sim-gazebo",
+            "--workflow",
+            "scenarios.yml",
+            "--include-workflow-dispatch",
+            "--output",
+            str(tmp_path / "livingproof-report-results"),
+        ]
+    ]
+
+
+def test_run_sh_supports_local_results_dir_and_rebuild_index(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    local_results = tmp_path / "merged-results"
+    local_results.mkdir()
+    publish = tmp_path / "publish"
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_RESULTS_DIR"] = str(local_results)
+    env["INPUT_REBUILD_INDEX"] = "true"
+    env["INPUT_OUTPUT"] = str(publish)
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [["results", "index", "rebuild", "--store", str(local_results)]]
+
+    capture.unlink()
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert _invocations(capture) == [
+        ["report", "assemble", "--results-dir", str(local_results), "--output", str(publish)]
+    ]
+
+
+def test_run_sh_local_results_dir_without_rebuild_skips_pull_commands(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    local_results = tmp_path / "merged-results"
+    local_results.mkdir()
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_RESULTS_DIR"] = str(local_results)
+    env["INPUT_REBUILD_INDEX"] = "false"
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"INPUT_TARGET": "", "INPUT_RESULTS_DIR": ""}, "provide target or results-dir"),
+        (
+            {"INPUT_TARGET": "o/r", "INPUT_RESULTS_DIR": "DIR"},
+            "provide either target or results-dir, not both",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "DIR", "INPUT_WORKFLOW": "scenarios.yml"},
+            "only apply when target is set",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "DIR", "INPUT_INCLUDE_WORKFLOW_DISPATCH": "true"},
+            "only apply when target is set",
+        ),
+        (
+            {"INPUT_TARGET": "o/r", "INPUT_REBUILD_INDEX": "true"},
+            "rebuild-index only applies when results-dir is set",
+        ),
+        (
+            {"INPUT_TARGET": "o/r", "INPUT_REBUILD_INDEX": "yes"},
+            "rebuild-index must be true or false",
+        ),
+        (
+            {"INPUT_TARGET": "o/r", "INPUT_INCLUDE_WORKFLOW_DISPATCH": "yes"},
+            "include-workflow-dispatch must be true or false",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "MISSING"},
+            "is not an existing directory",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "LINK"},
+            "is a symlink",
+        ),
+    ],
+)
+def test_run_sh_rejects_invalid_target_and_results_dir_inputs(tmp_path, overrides, expected):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    real_dir = tmp_path / "real-results"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link-results"
+    link_dir.symlink_to(real_dir)
+    env = _base_env(tmp_path, bin_dir)
+    mapping = {"DIR": str(real_dir), "MISSING": str(tmp_path / "missing"), "LINK": str(link_dir)}
+    for key, value in overrides.items():
+        env[key] = mapping.get(value, value)
+    completed = _run("pull", env, tmp_path)
+    assert completed.returncode != 0
+    assert expected in completed.stderr
+    assert not capture.exists()
+
+
+def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$@" >> "$CAPTURE_ARGS"\n'
+        "printf -- '---\\n' >> \"$CAPTURE_ARGS\"\n",
+        encoding="utf-8",
+    )
+    (bin_dir / "docker").chmod(0o755)
+    runner_tmp = tmp_path / "runner-tmp"
+    runner_tmp.mkdir()
+    external_results = tmp_path / "external-results"
+    external_results.mkdir()
+    external_out = tmp_path / "external-out" / "report"
+
+    env = _base_env(tmp_path, bin_dir)
+    env["RUNNER_TEMP"] = str(runner_tmp)
+    env["INPUT_RESULTS_DIR"] = str(external_results)
+    env["INPUT_REBUILD_INDEX"] = "true"
+    env["INPUT_IMAGE"] = "ghcr.io/living-proof-labs/livingproof"
+    env["INPUT_OUTPUT"] = str(external_out)
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    docker_args = _invocations(capture)[0]
+    assert f"{external_results}:{external_results}" in docker_args
+    assert f"INPUT_RESULTS_DIR={external_results}" in docker_args
+    assert "INPUT_REBUILD_INDEX=true" in docker_args
+    assert 'chown "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"' in docker_args[-1]
+
+    capture.unlink()
+    env["INPUT_REBUILD_INDEX"] = "false"
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    docker_args = _invocations(capture)[0]
+    assert f"{external_results}:{external_results}:ro" in docker_args
+    assert "index.json" not in docker_args[-1]
