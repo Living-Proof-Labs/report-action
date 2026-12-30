@@ -246,6 +246,7 @@ RUN_SH_LINES = [
     'host_gid="$(id -g)"',
     "docker_args=(",
     "run --rm",
+    "--user 0",
     "--entrypoint bash",
     '-v "${tmp}:${tmp}"',
     '-v "${action_dir}:/action:ro"',
@@ -277,7 +278,7 @@ RUN_SH_LINES = [
     'if [[ "$clean_results_dir" != "$tmp" && "$clean_results_dir" != "${tmp}/"* ]]; then',
     'docker_args+=(-v "${clean_results_dir}:${clean_results_dir}")',
     "fi",
-    "else",
+    'elif [[ "$clean_results_dir" != "$tmp" ]]; then',
     'docker_args+=(-v "${clean_results_dir}:${clean_results_dir}:ro")',
     "fi",
     "fi",
@@ -1826,6 +1827,7 @@ def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_pat
     completed = _run("container", env, tmp_path)
     assert completed.returncode == 0, completed.stderr
     docker_args = _invocations(capture)[0]
+    assert docker_args[docker_args.index("--user") + 1] == "0"
     assert f"{external_results}:{external_results}" in docker_args
     assert f"INPUT_RESULTS_DIR={external_results}" in docker_args
     assert "INPUT_REBUILD_INDEX=true" in docker_args
@@ -1852,6 +1854,16 @@ def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_pat
     assert completed.returncode == 0, completed.stderr
     docker_args = _invocations(capture)[0]
     assert f"{inner_results}:{inner_results}:ro" in docker_args
+
+    # Avoid duplicate -v mount when results-dir equals RUNNER_TEMP itself.
+    capture.unlink()
+    env["INPUT_RESULTS_DIR"] = str(runner_tmp)
+    env["INPUT_REBUILD_INDEX"] = "false"
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    docker_args = _invocations(capture)[0]
+    assert f"{runner_tmp}:{runner_tmp}:ro" not in docker_args
+    assert docker_args.count(f"{runner_tmp}:{runner_tmp}") == 1
 
     # Avoid duplicate -v mount when output sits directly inside results-dir.
     capture.unlink()

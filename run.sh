@@ -200,6 +200,7 @@ case "$mode" in
     host_gid="$(id -g)"
     docker_args=(
       run --rm
+      --user 0
       --entrypoint bash
       -v "${tmp}:${tmp}"
       -v "${action_dir}:/action:ro"
@@ -231,7 +232,7 @@ case "$mode" in
         if [[ "$clean_results_dir" != "$tmp" && "$clean_results_dir" != "${tmp}/"* ]]; then
           docker_args+=(-v "${clean_results_dir}:${clean_results_dir}")
         fi
-      else
+      elif [[ "$clean_results_dir" != "$tmp" ]]; then
         docker_args+=(-v "${clean_results_dir}:${clean_results_dir}:ro")
       fi
     fi
