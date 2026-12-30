@@ -11,7 +11,58 @@ set -euo pipefail
 
 mode="${1:?usage: run.sh pull|assemble|container}"
 tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+tmp="${tmp%/}"
+[[ -z "$tmp" ]] && tmp="/"
 results_dir="$tmp/livingproof-report-results"
+
+strip_trailing_slashes() {
+  local path="$1"
+  while [[ "$path" != "/" && "$path" == */ ]]; do
+    path="${path%/}"
+  done
+  printf '%s' "$path"
+}
+
+validate_results_dir() {
+  local raw="$1"
+  local cleaned
+  cleaned="$(strip_trailing_slashes "$raw")"
+  if [[ -z "$cleaned" ]]; then
+    printf 'results-dir is empty\n' >&2
+    exit 1
+  fi
+  local probe=""
+  local rest="$cleaned"
+  if [[ "$rest" == /* ]]; then
+    probe="/"
+    rest="${rest#/}"
+  fi
+  local part
+  local -a parts=()
+  IFS='/' read -r -a parts <<<"$rest"
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    [[ -z "$part" || "$part" == "." ]] && continue
+    if [[ "$part" == ".." ]]; then
+      printf 'results-dir %s must not contain parent segments\n' "$raw" >&2
+      exit 1
+    fi
+    if [[ "$probe" == "/" ]]; then
+      probe="/$part"
+    elif [[ -n "$probe" ]]; then
+      probe="$probe/$part"
+    else
+      probe="$part"
+    fi
+    if [[ -L "$probe" ]]; then
+      printf 'results-dir %s contains symlink component %s\n' "$raw" "$probe" >&2
+      exit 1
+    fi
+  done
+  if [[ ! -d "$cleaned" ]]; then
+    printf 'results-dir %s is not an existing directory\n' "$raw" >&2
+    exit 1
+  fi
+}
 
 validate_inputs() {
   local target="${INPUT_TARGET:-}"
@@ -39,14 +90,7 @@ validate_inputs() {
       printf 'workflow, prefix, limit, and include-workflow-dispatch only apply when target is set\n' >&2
       exit 1
     fi
-    if [[ -L "$local_dir" ]]; then
-      printf 'results-dir %s is a symlink\n' "$local_dir" >&2
-      exit 1
-    fi
-    if [[ ! -d "$local_dir" ]]; then
-      printf 'results-dir %s is not an existing directory\n' "$local_dir" >&2
-      exit 1
-    fi
+    validate_results_dir "$local_dir"
   elif [[ "$rebuild_index" == "true" ]]; then
     printf 'rebuild-index only applies when results-dir is set\n' >&2
     exit 1
@@ -83,7 +127,8 @@ case "$mode" in
     fi
     if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then
       if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
-        livingproof results index rebuild --store "$INPUT_RESULTS_DIR"
+        clean_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"
+        livingproof results index rebuild --store "$clean_results_dir"
       fi
     else
       workflow="${INPUT_WORKFLOW:-}"
@@ -127,27 +172,29 @@ case "$mode" in
       printf 'output %s is a file\n' "$INPUT_OUTPUT" >&2
       exit 1
     fi
-    selected_results_dir="${INPUT_RESULTS_DIR:-$results_dir}"
+    selected_results_dir="$results_dir"
     if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then
-      if [[ -L "$selected_results_dir" ]]; then
-        printf 'results-dir %s is a symlink\n' "$selected_results_dir" >&2
-        exit 1
-      fi
-      if [[ ! -d "$selected_results_dir" ]]; then
-        printf 'results-dir %s is not an existing directory\n' "$selected_results_dir" >&2
-        exit 1
-      fi
+      validate_results_dir "$INPUT_RESULTS_DIR"
+      selected_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"
     fi
     livingproof report assemble --results-dir "$selected_results_dir" --output "$INPUT_OUTPUT"
     ;;
   container)
     validate_inputs
+    clean_results_dir=""
+    if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then
+      clean_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"
+      if [[ "$clean_results_dir" != /* ]]; then
+        printf 'results-dir must be an absolute path in container mode: %s\n' "$INPUT_RESULTS_DIR" >&2
+        exit 1
+      fi
+    fi
     resolved_image="${INPUT_IMAGE}"
     if [[ -n "${INPUT_IMAGE_VERSION:-}" ]]; then
       resolved_image="${resolved_image}:${INPUT_IMAGE_VERSION}"
     fi
     action_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    output_dir="$(dirname "$INPUT_OUTPUT")"
+    output_dir="$(strip_trailing_slashes "$(dirname "$INPUT_OUTPUT")")"
     mkdir -p "$output_dir"
     host_uid="$(id -u)"
     host_gid="$(id -g)"
@@ -161,7 +208,7 @@ case "$mode" in
       -e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}"
       -e "GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-}"
       -e "INPUT_TARGET=${INPUT_TARGET:-}"
-      -e "INPUT_RESULTS_DIR=${INPUT_RESULTS_DIR:-}"
+      -e "INPUT_RESULTS_DIR=${clean_results_dir}"
       -e "INPUT_REBUILD_INDEX=${INPUT_REBUILD_INDEX:-}"
       -e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"
       -e "INPUT_PREFIX=${INPUT_PREFIX:-}"
@@ -179,21 +226,23 @@ case "$mode" in
     if [[ "$output_dir" != "$tmp" && "$output_dir" != "${tmp}/"* ]]; then
       docker_args+=(-v "${output_dir}:${output_dir}")
     fi
-    if [[ -n "${INPUT_RESULTS_DIR:-}" && "$INPUT_RESULTS_DIR" != "$tmp" && "$INPUT_RESULTS_DIR" != "${tmp}/"* ]]; then
-      mount_mode=":ro"
+    if [[ -n "$clean_results_dir" && "$clean_results_dir" != "$output_dir" ]]; then
       if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
-        mount_mode=""
-      fi
-      docker_args+=(-v "${INPUT_RESULTS_DIR}:${INPUT_RESULTS_DIR}${mount_mode}")
-    fi
-    if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then
-      if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
-        docker_cmd='bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" && chown "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"'
+        if [[ "$clean_results_dir" != "$tmp" && "$clean_results_dir" != "${tmp}/"* ]]; then
+          docker_args+=(-v "${clean_results_dir}:${clean_results_dir}")
+        fi
       else
-        docker_cmd='bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"'
+        docker_args+=(-v "${clean_results_dir}:${clean_results_dir}:ro")
+      fi
+    fi
+    if [[ -n "$clean_results_dir" ]]; then
+      if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
+        docker_cmd='status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -f "$INPUT_RESULTS_DIR/index.json" ] && [ ! -L "$INPUT_RESULTS_DIR/index.json" ]; then chown -h -- "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"; fi; exit "$status"'
+      else
+        docker_cmd='status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; exit "$status"'
       fi
     else
-      docker_cmd='bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" "$DEFAULT_RESULTS_DIR"'
+      docker_cmd='status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -e "$DEFAULT_RESULTS_DIR" ] || [ -L "$DEFAULT_RESULTS_DIR" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$DEFAULT_RESULTS_DIR"; fi; exit "$status"'
     fi
     docker "${docker_args[@]}" "$resolved_image" -c "$docker_cmd"
     ;;

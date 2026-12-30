@@ -56,12 +56,61 @@ REPORTING = (
 )
 
 # Stripped run.sh lines. Assemble's --output is the caller's publish folder.
-# The only extra commands refuse an empty output, a symlink, and a file.
+# Extra helpers validate target/results-dir/boolean inputs and symlink components.
 RUN_SH_LINES = [
     "set -euo pipefail",
     'mode="${1:?usage: run.sh pull|assemble|container}"',
     'tmp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"',
+    'tmp="${tmp%/}"',
+    '[[ -z "$tmp" ]] && tmp="/"',
     'results_dir="$tmp/livingproof-report-results"',
+    "strip_trailing_slashes() {",
+    'local path="$1"',
+    'while [[ "$path" != "/" && "$path" == */ ]]; do',
+    'path="${path%/}"',
+    "done",
+    "printf '%s' \"$path\"",
+    "}",
+    "validate_results_dir() {",
+    'local raw="$1"',
+    "local cleaned",
+    'cleaned="$(strip_trailing_slashes "$raw")"',
+    'if [[ -z "$cleaned" ]]; then',
+    "printf 'results-dir is empty\\n' >&2",
+    "exit 1",
+    "fi",
+    'local probe=""',
+    'local rest="$cleaned"',
+    'if [[ "$rest" == /* ]]; then',
+    'probe="/"',
+    'rest="${rest#/}"',
+    "fi",
+    "local part",
+    "local -a parts=()",
+    "IFS='/' read -r -a parts <<<\"$rest\"",
+    'for part in "${parts[@]+"${parts[@]}"}"; do',
+    '[[ -z "$part" || "$part" == "." ]] && continue',
+    'if [[ "$part" == ".." ]]; then',
+    "printf 'results-dir %s must not contain parent segments\\n' \"$raw\" >&2",
+    "exit 1",
+    "fi",
+    'if [[ "$probe" == "/" ]]; then',
+    'probe="/$part"',
+    'elif [[ -n "$probe" ]]; then',
+    'probe="$probe/$part"',
+    "else",
+    'probe="$part"',
+    "fi",
+    'if [[ -L "$probe" ]]; then',
+    'printf \'results-dir %s contains symlink component %s\\n\' "$raw" "$probe" >&2',
+    "exit 1",
+    "fi",
+    "done",
+    'if [[ ! -d "$cleaned" ]]; then',
+    "printf 'results-dir %s is not an existing directory\\n' \"$raw\" >&2",
+    "exit 1",
+    "fi",
+    "}",
     "validate_inputs() {",
     'local target="${INPUT_TARGET:-}"',
     'local local_dir="${INPUT_RESULTS_DIR:-}"',
@@ -88,14 +137,7 @@ RUN_SH_LINES = [
     "printf 'workflow, prefix, limit, and include-workflow-dispatch only apply when target is set\\n' >&2",
     "exit 1",
     "fi",
-    'if [[ -L "$local_dir" ]]; then',
-    "printf 'results-dir %s is a symlink\\n' \"$local_dir\" >&2",
-    "exit 1",
-    "fi",
-    'if [[ ! -d "$local_dir" ]]; then',
-    "printf 'results-dir %s is not an existing directory\\n' \"$local_dir\" >&2",
-    "exit 1",
-    "fi",
+    'validate_results_dir "$local_dir"',
     'elif [[ "$rebuild_index" == "true" ]]; then',
     "printf 'rebuild-index only applies when results-dir is set\\n' >&2",
     "exit 1",
@@ -131,7 +173,8 @@ RUN_SH_LINES = [
     "fi",
     'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
     'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
-    'livingproof results index rebuild --store "$INPUT_RESULTS_DIR"',
+    'clean_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"',
+    'livingproof results index rebuild --store "$clean_results_dir"',
     "fi",
     "else",
     'workflow="${INPUT_WORKFLOW:-}"',
@@ -175,27 +218,29 @@ RUN_SH_LINES = [
     "printf 'output %s is a file\\n' \"$INPUT_OUTPUT\" >&2",
     "exit 1",
     "fi",
-    'selected_results_dir="${INPUT_RESULTS_DIR:-$results_dir}"',
+    'selected_results_dir="$results_dir"',
     'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
-    'if [[ -L "$selected_results_dir" ]]; then',
-    "printf 'results-dir %s is a symlink\\n' \"$selected_results_dir\" >&2",
-    "exit 1",
-    "fi",
-    'if [[ ! -d "$selected_results_dir" ]]; then',
-    "printf 'results-dir %s is not an existing directory\\n' \"$selected_results_dir\" >&2",
-    "exit 1",
-    "fi",
+    'validate_results_dir "$INPUT_RESULTS_DIR"',
+    'selected_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"',
     "fi",
     'livingproof report assemble --results-dir "$selected_results_dir" --output "$INPUT_OUTPUT"',
     ";;",
     "container)",
     "validate_inputs",
+    'clean_results_dir=""',
+    'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
+    'clean_results_dir="$(strip_trailing_slashes "$INPUT_RESULTS_DIR")"',
+    'if [[ "$clean_results_dir" != /* ]]; then',
+    "printf 'results-dir must be an absolute path in container mode: %s\\n' \"$INPUT_RESULTS_DIR\" >&2",
+    "exit 1",
+    "fi",
+    "fi",
     'resolved_image="${INPUT_IMAGE}"',
     'if [[ -n "${INPUT_IMAGE_VERSION:-}" ]]; then',
     'resolved_image="${resolved_image}:${INPUT_IMAGE_VERSION}"',
     "fi",
     'action_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
-    'output_dir="$(dirname "$INPUT_OUTPUT")"',
+    'output_dir="$(strip_trailing_slashes "$(dirname "$INPUT_OUTPUT")")"',
     'mkdir -p "$output_dir"',
     'host_uid="$(id -u)"',
     'host_gid="$(id -g)"',
@@ -209,7 +254,7 @@ RUN_SH_LINES = [
     '-e "GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-}"',
     '-e "GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-}"',
     '-e "INPUT_TARGET=${INPUT_TARGET:-}"',
-    '-e "INPUT_RESULTS_DIR=${INPUT_RESULTS_DIR:-}"',
+    '-e "INPUT_RESULTS_DIR=${clean_results_dir}"',
     '-e "INPUT_REBUILD_INDEX=${INPUT_REBUILD_INDEX:-}"',
     '-e "INPUT_WORKFLOW=${INPUT_WORKFLOW:-}"',
     '-e "INPUT_PREFIX=${INPUT_PREFIX:-}"',
@@ -227,21 +272,23 @@ RUN_SH_LINES = [
     'if [[ "$output_dir" != "$tmp" && "$output_dir" != "${tmp}/"* ]]; then',
     'docker_args+=(-v "${output_dir}:${output_dir}")',
     "fi",
-    'if [[ -n "${INPUT_RESULTS_DIR:-}" && "$INPUT_RESULTS_DIR" != "$tmp" && "$INPUT_RESULTS_DIR" != "${tmp}/"* ]]; then',
-    'mount_mode=":ro"',
+    'if [[ -n "$clean_results_dir" && "$clean_results_dir" != "$output_dir" ]]; then',
     'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
-    'mount_mode=""',
-    "fi",
-    'docker_args+=(-v "${INPUT_RESULTS_DIR}:${INPUT_RESULTS_DIR}${mount_mode}")',
-    "fi",
-    'if [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then',
-    'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
-    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" && chown "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"\'',
-    "else",
-    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"\'',
+    'if [[ "$clean_results_dir" != "$tmp" && "$clean_results_dir" != "${tmp}/"* ]]; then',
+    'docker_args+=(-v "${clean_results_dir}:${clean_results_dir}")',
     "fi",
     "else",
-    'docker_cmd=\'bash /action/run.sh pull && bash /action/run.sh assemble && chown -R "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT" "$DEFAULT_RESULTS_DIR"\'',
+    'docker_args+=(-v "${clean_results_dir}:${clean_results_dir}:ro")',
+    "fi",
+    "fi",
+    'if [[ -n "$clean_results_dir" ]]; then',
+    'if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then',
+    'docker_cmd=\'status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -f "$INPUT_RESULTS_DIR/index.json" ] && [ ! -L "$INPUT_RESULTS_DIR/index.json" ]; then chown -h -- "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"; fi; exit "$status"\'',
+    "else",
+    'docker_cmd=\'status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; exit "$status"\'',
+    "fi",
+    "else",
+    'docker_cmd=\'status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -e "$DEFAULT_RESULTS_DIR" ] || [ -L "$DEFAULT_RESULTS_DIR" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$DEFAULT_RESULTS_DIR"; fi; exit "$status"\'',
     "fi",
     'docker "${docker_args[@]}" "$resolved_image" -c "$docker_cmd"',
     ";;",
@@ -361,9 +408,12 @@ def _base_env(tmp_path: Path, bin_dir: Path | None = None) -> dict[str, str]:
     env = os.environ.copy()
     for name in (
         "INPUT_TARGET",
+        "INPUT_RESULTS_DIR",
+        "INPUT_REBUILD_INDEX",
         "INPUT_WORKFLOW",
         "INPUT_PREFIX",
         "INPUT_LIMIT",
+        "INPUT_INCLUDE_WORKFLOW_DISPATCH",
         "INPUT_OUTPUT",
         "INPUT_IMAGE",
         "INPUT_IMAGE_VERSION",
@@ -426,12 +476,21 @@ def test_action_steps_are_pull_assemble_upload():
     assert _step_run(pull_body) == 'bash "${{ github.action_path }}/run.sh" pull'
     assert _step_run(assemble_body) == 'bash "${{ github.action_path }}/run.sh" assemble'
     assert _step_run(upload_body) is None
+    assert "INPUT_RESULTS_DIR: ${{ inputs.results-dir }}" in container_body
+    assert "INPUT_REBUILD_INDEX: ${{ inputs.rebuild-index }}" in container_body
+    assert (
+        "INPUT_INCLUDE_WORKFLOW_DISPATCH: ${{ inputs.include-workflow-dispatch }}" in container_body
+    )
     assert "INPUT_PACKAGES: ${{ inputs.packages }}" in container_body
     assert "GH_TOKEN: ${{ github.token }}" in pull_body
     assert "INPUT_TARGET: ${{ inputs.target }}" in pull_body
+    assert "INPUT_RESULTS_DIR: ${{ inputs.results-dir }}" in pull_body
+    assert "INPUT_REBUILD_INDEX: ${{ inputs.rebuild-index }}" in pull_body
     assert "INPUT_WORKFLOW: ${{ inputs.workflow }}" in pull_body
     assert "INPUT_PREFIX: ${{ inputs.prefix }}" in pull_body
+    assert "INPUT_INCLUDE_WORKFLOW_DISPATCH: ${{ inputs.include-workflow-dispatch }}" in pull_body
     assert "INPUT_PACKAGES: ${{ inputs.packages }}" in pull_body
+    assert "INPUT_RESULTS_DIR: ${{ inputs.results-dir }}" in assemble_body
     assert "INPUT_OUTPUT: ${{ inputs.output }}" in assemble_body
     assert (
         "uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
@@ -1687,7 +1746,19 @@ def test_run_sh_local_results_dir_without_rebuild_skips_pull_commands(tmp_path):
         ),
         (
             {"INPUT_RESULTS_DIR": "LINK"},
-            "is a symlink",
+            "contains symlink component",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "LINK_SLASH"},
+            "contains symlink component",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "PARENT_LINK"},
+            "contains symlink component",
+        ),
+        (
+            {"INPUT_RESULTS_DIR": "DOTDOT"},
+            "must not contain parent segments",
         ),
     ],
 )
@@ -1695,15 +1766,39 @@ def test_run_sh_rejects_invalid_target_and_results_dir_inputs(tmp_path, override
     bin_dir, capture = _fake_livingproof(tmp_path)
     real_dir = tmp_path / "real-results"
     real_dir.mkdir()
+    nested = real_dir / "nested"
+    nested.mkdir()
     link_dir = tmp_path / "link-results"
     link_dir.symlink_to(real_dir)
     env = _base_env(tmp_path, bin_dir)
-    mapping = {"DIR": str(real_dir), "MISSING": str(tmp_path / "missing"), "LINK": str(link_dir)}
+    mapping = {
+        "DIR": str(real_dir),
+        "MISSING": str(tmp_path / "missing"),
+        "LINK": str(link_dir),
+        "LINK_SLASH": f"{link_dir}/",
+        "PARENT_LINK": str(link_dir / "nested"),
+        "DOTDOT": str(nested / ".."),
+    }
     for key, value in overrides.items():
         env[key] = mapping.get(value, value)
     completed = _run("pull", env, tmp_path)
     assert completed.returncode != 0
     assert expected in completed.stderr
+    assert not capture.exists()
+
+
+def test_run_sh_assemble_rejects_symlink_results_dir(tmp_path):
+    bin_dir, capture = _fake_livingproof(tmp_path)
+    real_dir = tmp_path / "real-results"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link-results"
+    link_dir.symlink_to(real_dir)
+    env = _base_env(tmp_path, bin_dir)
+    env["INPUT_RESULTS_DIR"] = f"{link_dir}/"
+    env["INPUT_OUTPUT"] = str(tmp_path / "publish")
+    completed = _run("assemble", env, tmp_path)
+    assert completed.returncode != 0
+    assert "contains symlink component" in completed.stderr
     assert not capture.exists()
 
 
@@ -1724,7 +1819,7 @@ def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_pat
 
     env = _base_env(tmp_path, bin_dir)
     env["RUNNER_TEMP"] = str(runner_tmp)
-    env["INPUT_RESULTS_DIR"] = str(external_results)
+    env["INPUT_RESULTS_DIR"] = f"{external_results}/"
     env["INPUT_REBUILD_INDEX"] = "true"
     env["INPUT_IMAGE"] = "ghcr.io/living-proof-labs/livingproof"
     env["INPUT_OUTPUT"] = str(external_out)
@@ -1734,7 +1829,10 @@ def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_pat
     assert f"{external_results}:{external_results}" in docker_args
     assert f"INPUT_RESULTS_DIR={external_results}" in docker_args
     assert "INPUT_REBUILD_INDEX=true" in docker_args
-    assert 'chown "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"' in docker_args[-1]
+    assert "status=0;" in docker_args[-1]
+    assert 'chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"' in docker_args[-1]
+    assert 'chown -h -- "$HOST_UID:$HOST_GID" "$INPUT_RESULTS_DIR/index.json"' in docker_args[-1]
+    assert 'exit "$status"' in docker_args[-1]
 
     capture.unlink()
     env["INPUT_REBUILD_INDEX"] = "false"
@@ -1743,3 +1841,34 @@ def test_run_sh_container_mounts_external_results_dir_and_forwards_flags(tmp_pat
     docker_args = _invocations(capture)[0]
     assert f"{external_results}:{external_results}:ro" in docker_args
     assert "index.json" not in docker_args[-1]
+
+    # results-dir inside RUNNER_TEMP stays read-only when rebuild-index is false.
+    capture.unlink()
+    inner_results = runner_tmp / "merged"
+    inner_results.mkdir()
+    env["INPUT_RESULTS_DIR"] = str(inner_results)
+    env["INPUT_REBUILD_INDEX"] = "false"
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    docker_args = _invocations(capture)[0]
+    assert f"{inner_results}:{inner_results}:ro" in docker_args
+
+    # Avoid duplicate -v mount when output sits directly inside results-dir.
+    capture.unlink()
+    env["INPUT_RESULTS_DIR"] = str(external_results)
+    env["INPUT_OUTPUT"] = str(external_results / "report")
+    env["INPUT_REBUILD_INDEX"] = "true"
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    docker_args = _invocations(capture)[0]
+    assert docker_args.count(f"{external_results}:{external_results}") == 1
+
+    # Relative results-dir is rejected in container mode.
+    rel_dir = tmp_path / "rel-results"
+    rel_dir.mkdir()
+    capture.unlink()
+    env["INPUT_RESULTS_DIR"] = "rel-results"
+    completed = _run("container", env, tmp_path)
+    assert completed.returncode != 0
+    assert "must be an absolute path in container mode" in completed.stderr
+    assert not capture.exists()

@@ -13,9 +13,10 @@ inputs:
     default: ""
   results-dir:
     description: >-
-      Optional path to a local canonical results folder to assemble directly
-      without downloading workflow artifacts. Provide either target or
-      results-dir, not both.
+      Optional path to an existing local canonical results folder (no symlink
+      components; absolute when image is set) to assemble directly without
+      downloading workflow artifacts. Provide either target or results-dir,
+      not both.
     required: false
     default: ""
   rebuild-index:
@@ -46,9 +47,10 @@ inputs:
     default: ""
   include-workflow-dispatch:
     description: >-
-      When 'true' and target is owner/repo with workflow set, pass
-      --include-workflow-dispatch to livingproof results-github-actions load
-      (requires livingproof-results-github-actions 4.7.0 or newer).
+      When 'true' and target is set, pass --include-workflow-dispatch to
+      livingproof results-github-actions load. Requires workflow (explicit or
+      defaulted for the current repository) and
+      livingproof-results-github-actions 4.7.0 or newer.
     required: false
     default: "false"
   artifact-name:
