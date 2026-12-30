@@ -8,7 +8,23 @@ inputs:
   target:
     description: >-
       load TARGET. owner/repo#artifact_id, or owner/repo when workflow is set.
-    required: true
+      Provide either target or results-dir, not both.
+    required: false
+    default: ""
+  results-dir:
+    description: >-
+      Optional path to an existing local canonical results folder (no symlink
+      components; absolute when image is set) to assemble directly without
+      downloading workflow artifacts. Provide either target or results-dir,
+      not both.
+    required: false
+    default: ""
+  rebuild-index:
+    description: >-
+      When 'true' and results-dir is set, run livingproof results index rebuild
+      --store on results-dir before assembling the report.
+    required: false
+    default: "false"
   workflow:
     description: >-
       Workflow name, filename, or ID when target is owner/repo.
@@ -29,6 +45,14 @@ inputs:
       Empty uses the loader default (1).
     required: false
     default: ""
+  include-workflow-dispatch:
+    description: >-
+      When 'true' and target is set, pass --include-workflow-dispatch to
+      livingproof results-github-actions load. Requires workflow (explicit or
+      defaulted for the current repository) and
+      livingproof-results-github-actions 4.7.0 or newer.
+    required: false
+    default: "false"
   artifact-name:
     description: >-
       Name of the uploaded report artifact. Empty keeps the run ID and attempt default.
@@ -89,9 +113,12 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         INPUT_TARGET: ${{ inputs.target }}
+        INPUT_RESULTS_DIR: ${{ inputs.results-dir }}
+        INPUT_REBUILD_INDEX: ${{ inputs.rebuild-index }}
         INPUT_WORKFLOW: ${{ inputs.workflow }}
         INPUT_PREFIX: ${{ inputs.prefix }}
         INPUT_LIMIT: ${{ inputs.limit }}
+        INPUT_INCLUDE_WORKFLOW_DISPATCH: ${{ inputs.include-workflow-dispatch }}
         INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
@@ -108,9 +135,12 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         INPUT_TARGET: ${{ inputs.target }}
+        INPUT_RESULTS_DIR: ${{ inputs.results-dir }}
+        INPUT_REBUILD_INDEX: ${{ inputs.rebuild-index }}
         INPUT_WORKFLOW: ${{ inputs.workflow }}
         INPUT_PREFIX: ${{ inputs.prefix }}
         INPUT_LIMIT: ${{ inputs.limit }}
+        INPUT_INCLUDE_WORKFLOW_DISPATCH: ${{ inputs.include-workflow-dispatch }}
         INPUT_RESULTS_GITHUB_ACTIONS_VERSION: ${{ inputs.results-github-actions-version }}
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
@@ -122,6 +152,7 @@ runs:
       if: inputs.image == ''
       shell: bash
       env:
+        INPUT_RESULTS_DIR: ${{ inputs.results-dir }}
         INPUT_OUTPUT: ${{ inputs.output }}
       run: bash "${{ github.action_path }}/run.sh" assemble
 
