@@ -79,6 +79,24 @@ validate_inputs() {
       exit 1
       ;;
   esac
+  case "${INPUT_PRESERVE_PREVIOUS:-}" in
+    ""|true|false) ;;
+    *)
+      printf 'preserve-previous must be true or false: %s\n' "$INPUT_PRESERVE_PREVIOUS" >&2
+      exit 1
+      ;;
+  esac
+  if [[ "${INPUT_PRESERVE_PREVIOUS:-}" == "true" ]]; then
+    if [[ -n "${INPUT_TARGET:-}" || -n "${INPUT_RESULTS_DIR:-}" || -n "${INPUT_VIEWER_DIR:-}" || -n "${INPUT_VERSIONED_WORKFLOW:-}" || -n "${INPUT_ROLLING_VIEWER:-}" || -n "${INPUT_REPORT_VERSION:-}" || -n "${INPUT_WORKFLOW:-}" || -n "${INPUT_PREFIX:-}" || -n "${INPUT_LIMIT:-}" || "${INPUT_REBUILD_INDEX:-}" == "true" || "${INPUT_INCLUDE_WORKFLOW_DISPATCH:-}" == "true" || "${INPUT_COMPRESS_EVIDENCE:-}" == "true" || "${INPUT_COMPRESS_TRIAL_DATA:-}" == "true" ]]; then
+      printf 'preserve-previous cannot be combined with other source, version, workflow, or compression inputs\n' >&2
+      exit 1
+    fi
+    if [[ -z "${INPUT_PREVIOUS_SITE:-}" ]]; then
+      printf 'preserve-previous requires previous-site\n' >&2
+      exit 1
+    fi
+    return 0
+  fi
   if [[ -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
     if [[ -n "${INPUT_TARGET:-}" || -n "${INPUT_RESULTS_DIR:-}" || -n "${INPUT_VIEWER_DIR:-}" || -n "${INPUT_REPORT_VERSION:-}" ]]; then
       printf 'versioned-workflow cannot be combined with target, results-dir, viewer-dir or report-version\n' >&2
@@ -165,7 +183,7 @@ case "$mode" in
     if [[ ${#install_specs[@]} -gt 0 ]]; then
       livingproof install "${install_specs[@]}"
     fi
-    if [[ -n "${INPUT_VIEWER_DIR:-}" || -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
+    if [[ -n "${INPUT_VIEWER_DIR:-}" || -n "${INPUT_VERSIONED_WORKFLOW:-}" || "${INPUT_PRESERVE_PREVIOUS:-}" == "true" ]]; then
       exit 0
     elif [[ -n "${INPUT_RESULTS_DIR:-}" ]]; then
       if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
@@ -214,7 +232,9 @@ case "$mode" in
       printf 'output %s is a file\n' "$INPUT_OUTPUT" >&2
       exit 1
     fi
-    if [[ -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
+    if [[ "${INPUT_PRESERVE_PREVIOUS:-}" == "true" ]]; then
+      versioned_args=(report versioned --preserve-previous --output "$INPUT_OUTPUT")
+    elif [[ -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
       versioned_args=(report versioned --github-repository "${INPUT_VERSIONED_WORKFLOW%%:*}" --github-workflow "${INPUT_VERSIONED_WORKFLOW#*:}" --output "$INPUT_OUTPUT")
       if [[ -n "${INPUT_ROLLING_VIEWER:-}" ]]; then
         versioned_args+=(--rolling-viewer "$INPUT_ROLLING_VIEWER")
@@ -235,7 +255,7 @@ case "$mode" in
       fi
       versioned_args=(report versioned --version "${INPUT_REPORT_VERSION:-}" --viewer-dir "$versioned_viewer" --output "$versioned_output")
     fi
-    if [[ -n "${INPUT_REPORT_VERSION:-}" || -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
+    if [[ "${INPUT_PRESERVE_PREVIOUS:-}" == "true" || -n "${INPUT_REPORT_VERSION:-}" || -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
       if [[ -n "${INPUT_KEEP_VERSIONS:-}" ]]; then
         versioned_args+=(--keep "$INPUT_KEEP_VERSIONS")
       fi
@@ -310,6 +330,7 @@ case "$mode" in
       -e "INPUT_REPORT_VERSION=${INPUT_REPORT_VERSION:-}"
       -e "INPUT_KEEP_VERSIONS=${INPUT_KEEP_VERSIONS:-}"
       -e "INPUT_PREVIOUS_SITE=${INPUT_PREVIOUS_SITE:-}"
+      -e "INPUT_PRESERVE_PREVIOUS=${INPUT_PRESERVE_PREVIOUS:-}"
       -e "INPUT_VIEWER_DIR=${INPUT_VIEWER_DIR:-}"
       -e "INPUT_VERSIONED_WORKFLOW=${INPUT_VERSIONED_WORKFLOW:-}"
       -e "INPUT_ROLLING_VIEWER=${INPUT_ROLLING_VIEWER:-}"
@@ -373,7 +394,7 @@ case "$mode" in
     else
       docker_cmd='status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -e "$DEFAULT_RESULTS_DIR" ] || [ -L "$DEFAULT_RESULTS_DIR" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$DEFAULT_RESULTS_DIR"; fi; exit "$status"'
     fi
-    ownership_cmd='if [ -n "$INPUT_ROLLING_VIEWER" ] && [ -d "$INPUT_ROLLING_VIEWER" ] && [ ! -L "$INPUT_ROLLING_VIEWER" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_ROLLING_VIEWER"; fi; if [ -n "$INPUT_VIEWER_DIR" ] || [ -n "$INPUT_VERSIONED_WORKFLOW" ]; then site_output="$INPUT_OUTPUT"; while [ "$site_output" != / ] && [ "${site_output%/}" != "$site_output" ]; do site_output="${site_output%/}"; done; site_error="$(dirname -- "$site_output")/404.html"; if [ "$(basename -- "$site_output")" = reports ] && [ -f "$site_error" ] && [ ! -L "$site_error" ] && grep -q "livingproof-versioned-reports-404:begin" "$site_error"; then chown -h -- "$HOST_UID:$HOST_GID" "$site_error"; fi; fi; '
+    ownership_cmd='if [ -n "$INPUT_ROLLING_VIEWER" ] && [ -d "$INPUT_ROLLING_VIEWER" ] && [ ! -L "$INPUT_ROLLING_VIEWER" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_ROLLING_VIEWER"; fi; if [ -n "$INPUT_VIEWER_DIR" ] || [ -n "$INPUT_VERSIONED_WORKFLOW" ] || [ "${INPUT_PRESERVE_PREVIOUS:-}" = true ]; then site_output="$INPUT_OUTPUT"; while [ "$site_output" != / ] && [ "${site_output%/}" != "$site_output" ]; do site_output="${site_output%/}"; done; site_error="$(dirname -- "$site_output")/404.html"; if [ "$(basename -- "$site_output")" = reports ] && [ -f "$site_error" ] && [ ! -L "$site_error" ] && grep -q "livingproof-versioned-reports-404:begin" "$site_error"; then chown -h -- "$HOST_UID:$HOST_GID" "$site_error"; fi; fi; '
     docker_cmd="${docker_cmd%exit \"\$status\"}${ownership_cmd}exit \"\$status\""
     docker "${docker_args[@]}" "$resolved_image" -c "$docker_cmd"
     ;;

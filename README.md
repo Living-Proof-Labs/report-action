@@ -99,8 +99,18 @@ Use `viewer-dir` and `report-version` to publish an already assembled viewer.
 Alternatively, use `versioned-workflow: owner/repo:qualify.yml` to publish every
 saved result of completed default-branch workflow runs under their recorded
 versions; `rolling-viewer` optionally supplies an existing rolling viewer.
-In these two modes, `output` is the versioned reports directory itself, such as
-`artifacts/manual/html/reports`.
+Set `preserve-previous: 'true'` with `previous-site` (and omit `target`,
+`results-dir`, `viewer-dir`, `versioned-workflow`, `rolling-viewer`,
+`report-version`, `workflow`, `prefix`, `limit`, `rebuild-index`,
+`include-workflow-dispatch`, `compress-evidence`, and `compress-trial-data`)
+to carry earlier published versions forward without adding a new version, for
+example during a pull request manual preview deploy. This requires a
+`livingproof-reporter` release that provides `--preserve-previous` (pass
+`reporter-version` when running on an older image). Pass the site's
+`keep-versions`, `protect-versions`, and `max-site-size-mb` values so retention
+and protection metadata stay consistent.
+In these three modes, `output` is the versioned reports directory itself, such as
+`artifacts/manual/html/reports` (use an absolute path when `image` is set).
 
 Use `protect-versions` to list versions that must never be pruned, separated
 by newlines or commas. The action passes each one as a repeated `--protect`.
