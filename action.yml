@@ -103,6 +103,59 @@ inputs:
     required: false
     default: ""
 
+  report-version:
+    description: >-
+      Optional version of the repository publishing this report, for example
+      1.2.3. When set, also publish a viewer at output/reports/<report-version>/
+      and carry earlier versions forward. Empty keeps the existing behavior.
+    required: false
+    default: ""
+  keep-versions:
+    description: >-
+      Number of newest report versions to retain during publishing. Empty uses
+      the livingproof report versioned default of 10. Older versions are pruned.
+    required: false
+    default: ""
+  previous-site:
+    description: >-
+      URL of the previously published site root, containing reports/.
+      Used with report-version to carry earlier versions forward without
+      rerunning verification.
+    required: false
+    default: ""
+  viewer-dir:
+    description: >-
+      Optional existing assembled viewer to publish as a versioned report.
+      Requires report-version. The input viewer is left unchanged, nothing is
+      pulled, and output is the versioned reports directory itself
+      (for example artifacts/manual/html/reports).
+    required: false
+    default: ""
+  versioned-workflow:
+    description: >-
+      Optional owner/repo:workflow.yml. Publish every saved result of completed
+      default-branch runs of that workflow under the version recorded in the
+      results. Output is the versioned reports directory itself.
+    required: false
+    default: ""
+  rolling-viewer:
+    description: >-
+      Optional existing rolling viewer for versioned-workflow. Its cached results
+      and evaluator views are reused, and its index.json remains unchanged.
+    required: false
+    default: ""
+  compress-evidence:
+    description: >-
+      When 'true', store large JSON evidence compressed for browser decompression.
+      Also compresses the rolling viewer in normal mode or rolling-viewer.
+    required: false
+    default: "false"
+  upload-artifact:
+    description: >-
+      When 'false', leave the assembled report in output without uploading a
+      separate artifact, for workflows that deploy the output themselves.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -123,6 +176,13 @@ runs:
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
         INPUT_PACKAGES: ${{ inputs.packages }}
+        INPUT_REPORT_VERSION: ${{ inputs.report-version }}
+        INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
+        INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
+        INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
+        INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
+        INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_IMAGE_VERSION: ${{ inputs.image-version }}
@@ -145,6 +205,13 @@ runs:
         INPUT_REPORTER_VERSION: ${{ inputs.reporter-version }}
         INPUT_RESULTS_VERSION: ${{ inputs.results-version }}
         INPUT_PACKAGES: ${{ inputs.packages }}
+        INPUT_REPORT_VERSION: ${{ inputs.report-version }}
+        INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
+        INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
+        INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
+        INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
+        INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
       run: bash "${{ github.action_path }}/run.sh" pull
 
     - name: Assemble the report
@@ -152,12 +219,21 @@ runs:
       if: inputs.image == ''
       shell: bash
       env:
+        GH_TOKEN: ${{ github.token }}
         INPUT_RESULTS_DIR: ${{ inputs.results-dir }}
         INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_REPORT_VERSION: ${{ inputs.report-version }}
+        INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
+        INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
+        INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
+        INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
+        INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
       run: bash "${{ github.action_path }}/run.sh" assemble
 
     - name: Upload the report
       id: upload
+      if: inputs.upload-artifact != 'false'
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: ${{ inputs.artifact-name || format('livingproof-report-{0}-{1}', github.run_id, github.run_attempt) }}

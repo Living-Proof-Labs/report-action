@@ -1,0 +1,291 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Functional tests for publishing versioned reports through the report action."""
+
+from __future__ import annotations
+
+import functools
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import livingproof_reporter
+import livingproof_results
+import pytest
+import yaml
+from livingproof_reporter.cli import report
+
+ROOT = Path(__file__).resolve().parents[1]
+ACTION = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture
+def published(tmp_path):
+    root = tmp_path / "published"
+    root.mkdir()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield root, f"http://127.0.0.1:{server.server_address[1]}/"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def requires_versioned():
+    if "versioned" not in report.commands:
+        pytest.skip("requires a livingproof-reporter release with report versioned")
+
+
+class Action:
+    def __init__(self, root: Path):
+        self.root = root
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        package = str(Path(livingproof_reporter.__file__).resolve().parent.parent)
+        launcher = self.bin / "livingproof"
+        launcher.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            f"sys.path.insert(0, {package!r})\n"
+            "from livingproof_reporter.cli import report\n"
+            "assert sys.argv[1] == 'report'\n"
+            "report(args=sys.argv[2:], prog_name='livingproof report')\n",
+            encoding="utf-8",
+        )
+        launcher.chmod(0o755)
+
+    def run(self, mode: str, inputs: dict[str, str]):
+        values = {name: spec.get("default", "") for name, spec in ACTION["inputs"].items()}
+        values.update(inputs)
+        step = next(step for step in ACTION["runs"]["steps"] if step.get("id") == mode)
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("INPUT_") and key not in ("GH_TOKEN", "GITHUB_TOKEN")
+        }
+        env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
+        env["RUNNER_TEMP"] = str(self.root)
+        for key, expression in step["env"].items():
+            expression = str(expression)
+            match = re.fullmatch(r"\$\{\{ inputs\.([a-z0-9-]+) \}\}", expression)
+            if match:
+                env[key] = str(values[match.group(1)])
+            else:
+                env[key] = "" if "{{" in expression else expression
+        return subprocess.run(
+            ["bash", str(ROOT / "run.sh"), mode],
+            env=env,
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def publish(self, inputs: dict[str, str], published: Path):
+        for mode in ("pull", "assemble"):
+            result = self.run(mode, inputs)
+            assert result.returncode == 0, result.stdout + result.stderr
+        return Path(inputs["output"])
+
+
+def files(root: Path, exclude: str | None = None):
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and not (exclude and p.relative_to(root).as_posix().startswith(exclude))
+    }
+
+
+def versions(reports: Path):
+    return set(json.loads((reports / "index.json").read_text())["versions"])
+
+
+def deploy(source: Path, published: Path):
+    for child in published.iterdir():
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    shutil.copytree(source, published, dirs_exist_ok=True)
+
+
+def test_version_inputs_reach_every_execution_mode():
+    steps = {step["id"]: step for step in ACTION["runs"]["steps"]}
+    for mode in ("container", "pull", "assemble"):
+        for name in (
+            "report-version",
+            "keep-versions",
+            "previous-site",
+            "viewer-dir",
+            "versioned-workflow",
+            "rolling-viewer",
+            "compress-evidence",
+        ):
+            key = "INPUT_" + name.upper().replace("-", "_")
+            assert steps[mode]["env"][key] == "$" + "{{ inputs." + name + " }}"
+    assert ACTION["inputs"]["report-version"]["default"] == ""
+    assert ACTION["inputs"]["upload-artifact"]["default"] == "true"
+    assert steps["upload"]["if"] == "inputs.upload-artifact != 'false'"
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_action_publishes_versions_and_carries_them_forward(tmp_path, published, external):
+    requires_versioned()
+    web, url = published
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+
+    previous_versions = {}
+    sequence = [("1.0.0", None), ("1.1.0", None), ("1.2.0", "2")]
+    for number, (version, keep) in enumerate(sequence):
+        site = tmp_path / f"site-{number}"
+        inputs = {
+            "report-version": version,
+            "previous-site": url,
+            "upload-artifact": "false",
+        }
+        if keep is not None:
+            inputs["keep-versions"] = keep
+        if external:
+            viewer = tmp_path / f"viewer-{number}"
+            from livingproof_reporter.assemble import assemble
+
+            assemble(results, viewer)
+            before = files(viewer)
+            site.mkdir()
+            inputs.update({"viewer-dir": str(viewer), "output": str(site / "reports")})
+        else:
+            inputs.update({"results-dir": str(results), "output": str(site)})
+        action.publish(inputs, web)
+        reports = site / "reports"
+        assert (reports / version / "index.html").is_file()
+        index = json.loads((reports / version / "index.json").read_text())
+        assert [entry["id"] for entry in index["runs"]] == livingproof_results.run_ids(results)
+        for earlier, content in previous_versions.items():
+            if earlier != version and (number < 2 or earlier == "1.1.0"):
+                assert files(reports / earlier) == content
+        if number == 0:
+            assert versions(reports) == {"1.0.0"}
+        elif number == 1:
+            assert versions(reports) == {"1.0.0", "1.1.0"}
+            assert json.loads((reports / "index.json").read_text())["keep"] == 10
+        else:
+            assert versions(reports) == {"1.1.0", "1.2.0"}
+        if external:
+            assert files(viewer) == before
+        else:
+            assert (site / "index.html").is_file()
+            assert "versioned-report-storage" not in (site / "index.html").read_text()
+        previous_versions = {
+            version_name: files(reports / version_name) for version_name in versions(reports)
+        }
+        deploy(site, web)
+
+
+def test_action_compresses_evidence_and_rejects_invalid_combinations(tmp_path, published):
+    requires_versioned()
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    site = tmp_path / "compressed"
+    inputs = {
+        "results-dir": str(results),
+        "report-version": "1.0.0",
+        "output": str(site),
+        "compress-evidence": "true",
+    }
+    action.publish(inputs, published[0])
+    assert (site / "reports/1.0.0/index.json").is_file()
+    assert json.loads((site / "index.json").read_text())["runs"]
+
+    for mode in ("pull", "container"):
+        bad = action.run(
+            mode,
+            {
+                "viewer-dir": str(site),
+                "target": "owner/repo",
+                "report-version": "1.0.0",
+                "output": str(tmp_path / "bad"),
+            },
+        )
+        assert bad.returncode != 0
+        assert "not more than one" in bad.stderr
+
+
+def test_workflow_mode_forwards_inputs_in_host_and_container(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "capture.jsonl"
+    for name in ("livingproof", "docker"):
+        executable = bin_dir / name
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(capture)!r}, 'a') as output:\n"
+            f"    output.write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+    rolling = tmp_path / "site" / "docs" / "reports"
+    rolling.mkdir(parents=True)
+    action = Action.__new__(Action)
+    action.root = tmp_path
+    action.bin = bin_dir
+    inputs = {
+        "versioned-workflow": "owner/repo:qualify.yml",
+        "rolling-viewer": str(rolling),
+        "compress-evidence": "true",
+        "keep-versions": "3",
+        "previous-site": "https://example.com/project/",
+        "output": str(tmp_path / "site" / "reports"),
+        "image": "example/image",
+    }
+    for mode in ("pull", "assemble", "container"):
+        result = action.run(mode, inputs)
+        assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in capture.read_text().splitlines()]
+    assert calls[0] == [
+        "livingproof",
+        "report",
+        "versioned",
+        "--github-repository",
+        "owner/repo",
+        "--github-workflow",
+        "qualify.yml",
+        "--output",
+        inputs["output"],
+        "--rolling-viewer",
+        str(rolling),
+        "--keep",
+        "3",
+        "--previous-site",
+        "https://example.com/project/",
+        "--compress",
+    ]
+    container = calls[1]
+    assert container[0] == "docker"
+    assert "INPUT_VERSIONED_WORKFLOW=owner/repo:qualify.yml" in container
+    assert f"INPUT_ROLLING_VIEWER={rolling}" in container
+    assert "INPUT_COMPRESS_EVIDENCE=true" in container
+    assert "INPUT_KEEP_VERSIONS=3" in container
+    assert f"{rolling}:{rolling}" in container
+    assert len(calls) == 2
+
+
+def test_action_without_version_keeps_existing_layout(tmp_path, published):
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    site = tmp_path / "plain"
+    action.publish({"results-dir": str(results), "output": str(site)}, published[0])
+    assert (site / "index.html").is_file()
+    assert not (site / "reports").exists()

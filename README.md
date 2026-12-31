@@ -70,6 +70,40 @@ jobs:
 
 Omit `artifact-name` or leave it empty to keep `livingproof-report-<run id>-<run attempt>`. For matrix jobs, give each report a unique name, for example `artifact-name: report-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}`. Hidden files are included so `.nojekyll` is in the artifact.
 
+## Versioned reports
+
+Set `report-version` to the publishing repository's version to publish its report
+at `output/reports/<report-version>/`, with its own index. The rolling viewer
+remains in `output/`. Set `previous-site` to the root URL of the previously
+published site to carry earlier versions forward without rerunning anything.
+These inputs require a livingproof-reporter release that provides
+`livingproof report versioned`.
+
+`keep-versions` is the single retention setting. The action passes it to
+`livingproof report versioned --keep`. When empty, that command keeps the newest
+**10** versions. Each publication prunes older versions.
+
+```yaml
+- uses: Living-Proof-Labs/report-action@<ref>
+  with:
+    target: MyOwner/my-repo
+    report-version: '1.2.3'
+    previous-site: https://example.com/project/
+    keep-versions: '10'
+    output: report
+```
+
+Use `viewer-dir` and `report-version` to publish an already assembled viewer.
+Alternatively, use `versioned-workflow: owner/repo:qualify.yml` to publish every
+saved result of completed default-branch workflow runs under their recorded
+versions; `rolling-viewer` optionally supplies an existing rolling viewer.
+In these two modes, `output` is the versioned reports directory itself, such as
+`artifacts/manual/html/reports`.
+
+Set `compress-evidence: 'true'` to compress large JSON evidence for the browser.
+Set `upload-artifact: 'false'` when the calling workflow deploys the output
+itself and does not need a separate artifact.
+
 ## Deploy to GitHub Pages
 
 This action stops at the uploaded publish folder. To put that folder on GitHub Pages, package it in the same job and deploy it from a separate job. Only the deploy job gets `pages: write` and `id-token: write`; the report job keeps `contents: read` and `actions: read`. This is the setup [verification-report-template](https://github.com/Living-Proof-Labs/verification-report-template/blob/main/.github/workflows/verify-and-report.yml) runs live:
