@@ -128,8 +128,10 @@ inputs:
     description: >-
       When 'true', carry forward previously published versioned reports from
       previous-site without publishing a new version. Requires previous-site and
-      cannot be combined with other source, version, workflow, or compression
-      inputs.
+      a livingproof-reporter release with --preserve-previous; cannot be
+      combined with other source, version, workflow, or compression inputs.
+      Output is the versioned reports directory itself (absolute when image is
+      set).
     required: false
     default: "false"
   viewer-dir:
