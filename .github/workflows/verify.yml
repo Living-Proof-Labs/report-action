@@ -155,7 +155,9 @@ jobs:
           assert index["count"] == 1 and len(index["runs"]) == 1, index["count"]
           assert index["more_available"] is True, index["more_available"]
           assert index["source"] == {"kind": "github-actions-artifacts", "location": os.environ["REPOSITORY"], "ref": "main"}, index["source"]
-          assert len(list((publish / "runs").iterdir())) >= 2
+          assert sorted(p.name for p in (publish / "runs").iterdir()) == sorted(
+              run["id"] for run in index["runs"]
+          )
           lr.assert_conforms(publish)
           PY
   exercise-evaluator-view:
