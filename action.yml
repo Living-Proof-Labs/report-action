@@ -112,8 +112,9 @@ inputs:
     default: ""
   keep-versions:
     description: >-
-      Number of newest report versions to retain during publishing. Empty uses
-      the livingproof report versioned default of 10. Older versions are pruned.
+      Maximum number of newest unprotected report versions to retain. Empty uses
+      the livingproof report versioned default of 10. The site size limit may
+      retain fewer.
     required: false
     default: ""
   previous-site:
@@ -167,8 +168,7 @@ inputs:
   max-site-size-mb:
     description: >-
       Maximum assembled site size in MB (1 MB = 1,000,000 bytes). Empty uses
-      the livingproof report versioned default of 950. The action fails if the
-      site exceeds this limit.
+      the livingproof report versioned default of 950.
     required: false
     default: ""
   upload-artifact:

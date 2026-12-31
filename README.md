@@ -106,9 +106,13 @@ Protected versions do not count toward `keep-versions`. Pass the complete list
 on every publication.
 
 `max-site-size-mb` is passed to `--max-site-size-mb`. When empty, the reporter
-uses its default of **950** MB. If the assembled site, including protected
-versions and the rest of the site, exceeds this limit, the action fails and the
-calling workflow must not deploy. Earlier versions are carried forward from the
+uses its default of **950** MB. If the assembled site exceeds this limit, the
+reporter always keeps protected versions and the newest version, then adds
+newer unprotected versions while they fit. Older unprotected versions that do
+not fit are pruned and listed in the log and the workflow summary. If the
+protected versions and the newest version alone exceed the limit, the action
+fails and the calling workflow must not deploy. The limit is never raised
+automatically. Earlier versions are carried forward from the
 previously published site; GitHub workflow artifacts expire and are not a
 permanent way to recover them.
 
