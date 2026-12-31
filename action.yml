@@ -150,6 +150,20 @@ inputs:
       Also compresses the rolling viewer in normal mode or rolling-viewer.
     required: false
     default: "false"
+  protect-versions:
+    description: >-
+      Optional newline- or comma-separated list of report versions that are
+      never pruned and do not count toward keep-versions. Pass the complete
+      list on every publication.
+    required: false
+    default: ""
+  max-site-size-mb:
+    description: >-
+      Maximum assembled site size in MB (1 MB = 1,000,000 bytes). Empty uses
+      the livingproof report versioned default of 950. The action fails if the
+      site exceeds this limit.
+    required: false
+    default: ""
   upload-artifact:
     description: >-
       When 'false', leave the assembled report in output without uploading a
@@ -183,6 +197,8 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
+        INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
         INPUT_OUTPUT: ${{ inputs.output }}
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_IMAGE_VERSION: ${{ inputs.image-version }}
@@ -212,6 +228,8 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
+        INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
       run: bash "${{ github.action_path }}/run.sh" pull
 
     - name: Assemble the report
@@ -229,6 +247,8 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
+        INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
       run: bash "${{ github.action_path }}/run.sh" assemble
 
     - name: Upload the report

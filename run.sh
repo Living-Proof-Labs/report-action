@@ -235,6 +235,18 @@ case "$mode" in
       if [[ -n "${INPUT_PREVIOUS_SITE:-}" ]]; then
         versioned_args+=(--previous-site "$INPUT_PREVIOUS_SITE")
       fi
+      if [[ -n "${INPUT_PROTECT_VERSIONS:-}" ]]; then
+        while IFS= read -r protected_version; do
+          protected_version="${protected_version#"${protected_version%%[![:space:]]*}"}"
+          protected_version="${protected_version%"${protected_version##*[![:space:]]}"}"
+          if [[ -n "$protected_version" ]]; then
+            versioned_args+=(--protect "$protected_version")
+          fi
+        done < <(printf "%s\n" "$INPUT_PROTECT_VERSIONS" | tr ",\r" "\n\n")
+      fi
+      if [[ -n "${INPUT_MAX_SITE_SIZE_MB:-}" ]]; then
+        versioned_args+=(--max-site-size-mb "$INPUT_MAX_SITE_SIZE_MB")
+      fi
       if [[ "${INPUT_COMPRESS_EVIDENCE:-}" == "true" ]]; then
         versioned_args+=(--compress)
         if [[ -z "${INPUT_VIEWER_DIR:-}" && -z "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
@@ -292,6 +304,8 @@ case "$mode" in
       -e "INPUT_VERSIONED_WORKFLOW=${INPUT_VERSIONED_WORKFLOW:-}"
       -e "INPUT_ROLLING_VIEWER=${INPUT_ROLLING_VIEWER:-}"
       -e "INPUT_COMPRESS_EVIDENCE=${INPUT_COMPRESS_EVIDENCE:-}"
+      -e "INPUT_PROTECT_VERSIONS=${INPUT_PROTECT_VERSIONS:-}"
+      -e "INPUT_MAX_SITE_SIZE_MB=${INPUT_MAX_SITE_SIZE_MB:-}"
       -e "DEFAULT_RESULTS_DIR=${results_dir}"
       -e "HOST_UID=${host_uid}"
       -e "HOST_GID=${host_gid}"

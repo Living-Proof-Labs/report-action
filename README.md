@@ -100,6 +100,18 @@ versions; `rolling-viewer` optionally supplies an existing rolling viewer.
 In these two modes, `output` is the versioned reports directory itself, such as
 `artifacts/manual/html/reports`.
 
+Use `protect-versions` to list versions that must never be pruned, separated
+by newlines or commas. The action passes each one as a repeated T--protectT.
+Protected versions do not count toward `keep-versions`. Pass the complete list
+on every publication.
+
+`max-site-size-mb` is passed to T--max-site-size-mbT. When empty, the reporter
+uses its default of **950** MB. If the assembled site, including protected
+versions and the rest of the site, exceeds this limit, the action fails and the
+calling workflow must not deploy. Earlier versions are carried forward from the
+previously published site; GitHub workflow artifacts expire and are not a
+permanent way to recover them.
+
 Set `compress-evidence: 'true'` to compress large JSON evidence for the browser.
 Set `upload-artifact: 'false'` when the calling workflow deploys the output
 itself and does not need a separate artifact.

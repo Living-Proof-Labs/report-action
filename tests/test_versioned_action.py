@@ -131,6 +131,8 @@ def test_version_inputs_reach_every_execution_mode():
             "versioned-workflow",
             "rolling-viewer",
             "compress-evidence",
+            "protect-versions",
+            "max-site-size-mb",
         ):
             key = "INPUT_" + name.upper().replace("-", "_")
             assert steps[mode]["env"][key] == "$" + "{{ inputs." + name + " }}"
@@ -289,3 +291,83 @@ def test_action_without_version_keeps_existing_layout(tmp_path, published):
     action.publish({"results-dir": str(results), "output": str(site)}, published[0])
     assert (site / "index.html").is_file()
     assert not (site / "reports").exists()
+
+
+@pytest.mark.parametrize(
+    "protected",
+    [
+        "1.0.0, 1.1.0",
+        "1.0.0\n1.1.0",
+        " 1.0.0\r\n\n,1.1.0, ",
+    ],
+)
+def test_action_protects_versions_and_enforces_size_limit(tmp_path, published, protected):
+    requires_versioned()
+    web, url = published
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    site = tmp_path / "unused"
+    for number, version in enumerate(("1.0.0", "1.1.0", "1.2.0")):
+        site = tmp_path / f"site-{number}"
+        action.publish(
+            {
+                "results-dir": str(results),
+                "report-version": version,
+                "previous-site": url,
+                "output": str(site),
+                "keep-versions": "1",
+                "protect-versions": protected,
+            },
+            web,
+        )
+        deploy(site, web)
+    assert versions(site / "reports") == {"1.0.0", "1.1.0", "1.2.0"}
+
+    previous = files(web)
+    failed = tmp_path / "failed"
+    from livingproof_reporter.assemble import assemble
+
+    viewer = tmp_path / "viewer"
+    assemble(results, viewer)
+    result = action.run(
+        "assemble",
+        {
+            "viewer-dir": str(viewer),
+            "report-version": "1.3.0",
+            "previous-site": url,
+            "output": str(failed),
+            "protect-versions": protected,
+            "max-site-size-mb": "0.001",
+        },
+    )
+    assert result.returncode != 0
+    assert "limit of 0.001 MB" in result.stderr
+    assert not failed.exists()
+    assert files(web) == previous
+
+
+def test_container_forwards_protection_and_size_limit(tmp_path):
+    action = Action(tmp_path)
+    capture = tmp_path / "docker.json"
+    docker = action.bin / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"open({str(capture)!r}, 'w').write(json.dumps(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    result = action.run(
+        "container",
+        {
+            "versioned-workflow": "owner/repo:qualify.yml",
+            "output": str(tmp_path / "site" / "reports"),
+            "image": "example/image",
+            "protect-versions": "1.0.0,1.1.0",
+            "max-site-size-mb": "900",
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = json.loads(capture.read_text())
+    assert "INPUT_PROTECT_VERSIONS=1.0.0,1.1.0" in calls
+    assert "INPUT_MAX_SITE_SIZE_MB=900" in calls
