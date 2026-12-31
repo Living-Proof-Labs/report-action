@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+      - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@804a7e16ac458d5003abd7231dd1b29f16463624 # v2.14.0
         with:
           mode: preview
       - name: Install the locked report publisher
