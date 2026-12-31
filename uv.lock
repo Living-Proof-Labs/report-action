@@ -269,7 +269,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "livingproof", specifier = ">=4.0.0" },
-    { name = "livingproof-reporter", specifier = ">=3.3.0" },
+    { name = "livingproof-reporter", specifier = ">=5.21.0" },
     { name = "livingproof-results", specifier = ">=2.5.0" },
     { name = "livingproof-results-github-actions", specifier = ">=2.0.0" },
 ]
