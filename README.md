@@ -66,6 +66,8 @@ jobs:
 
 `image` and `image-version` optionally run `livingproof` inside a Living Proof container image (for example `ghcr.io/living-proof-labs/livingproof` with `image-version: 17.0.15`). `results-github-actions-version`, `reporter-version`, `results-version`, and `packages` install exact package versions with `livingproof install` before pulling runs and assembling the report when set; they default to `""` to keep the image's versions, so callers normally leave them unset. `packages` accepts space-separated `NAME=VERSION` specs (for example, an evaluator view package).
 
+In container mode, when `viewer-dir` or `rolling-viewer` is the parent of `output`, the Action reuses the writable mount of that parent directory. Separate `viewer-dir` inputs remain read-only. After the run, files written to the output, the writable `rolling-viewer`, and the site-level `404.html` generated for versioned reports are returned to the caller's ownership.
+
 `output` is the publish folder. Assemble writes that folder. It may be missing, an empty directory, a directory that holds only a regular `.nojekyll`, or a conforming previous assemble. An empty output string is refused before assemble. A file is refused, and a symlink is refused. Assemble refuses a directory that holds a stray file and leaves that directory unchanged.
 
 Omit `artifact-name` or leave it empty to keep `livingproof-report-<run id>-<run attempt>`. For matrix jobs, give each report a unique name, for example `artifact-name: report-${{ matrix.case }}-${{ github.run_id }}-${{ github.run_attempt }}`. Hidden files are included so `.nojekyll` is in the artifact.
@@ -115,6 +117,8 @@ fails and the calling workflow must not deploy. The limit is never raised
 automatically. Earlier versions are carried forward from the
 previously published site; GitHub workflow artifacts expire and are not a
 permanent way to recover them.
+
+Versioned publications also generate a site-level `404.html` through the reporter. A link to a pruned version returns HTTP 404 and shows that the versioned report is no longer published, with a link to the published version list.
 
 Set `compress-evidence: 'true'` to compress large JSON evidence for the browser.
 

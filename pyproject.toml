@@ -14,8 +14,8 @@ dependencies = [
     "livingproof-results>=2.5.0",
     # 3.3.0 writes an empty .nojekyll and replaces an output that already holds one.
     # 3.2.0 is the first release with `report assemble`, but it refuses that output.
-    # 5.20.0 publishes styled versioned reports and trims them to the site size limit.
-    "livingproof-reporter>=5.20.0",
+    # 5.21.0 generates the site-level not-found page for pruned report versions.
+    "livingproof-reporter>=5.21.0",
 ]
 
 [dependency-groups]

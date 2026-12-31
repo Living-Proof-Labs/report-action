@@ -324,19 +324,36 @@ case "$mode" in
     if [[ "$output_dir" != "$tmp" && "$output_dir" != "${tmp}/"* ]]; then
       docker_args+=(-v "${output_dir}:${output_dir}")
     fi
+    # Docker mounts are an Action concern. Reuse an existing writable mount
+    # when the viewer is the output's parent or the temporary directory.
+    mount_container_viewer() {
+      local viewer normalized parent temp
+      viewer="$1"
+      normalized="$(realpath -m -s -- "$viewer")"
+      parent="$(realpath -m -s -- "$output_dir")"
+      temp="$(realpath -m -s -- "$tmp")"
+      if [[ "$normalized" == "$parent" || "$normalized" == "$temp" ]]; then
+        return 0
+      fi
+      if [[ "$2" == "ro" ]]; then
+        docker_args+=(-v "${viewer}:${viewer}:ro")
+      else
+        docker_args+=(-v "${viewer}:${viewer}")
+      fi
+    }
     if [[ -n "${INPUT_VIEWER_DIR:-}" ]]; then
       if [[ "$INPUT_VIEWER_DIR" != /* ]]; then
         printf 'viewer-dir must be an absolute path in container mode: %s\n' "$INPUT_VIEWER_DIR" >&2
         exit 1
       fi
-      docker_args+=(-v "${INPUT_VIEWER_DIR}:${INPUT_VIEWER_DIR}:ro")
+      mount_container_viewer "$INPUT_VIEWER_DIR" ro
     fi
     if [[ -n "${INPUT_ROLLING_VIEWER:-}" ]]; then
       if [[ "$INPUT_ROLLING_VIEWER" != /* ]]; then
         printf 'rolling-viewer must be an absolute path in container mode: %s\n' "$INPUT_ROLLING_VIEWER" >&2
         exit 1
       fi
-      docker_args+=(-v "${INPUT_ROLLING_VIEWER}:${INPUT_ROLLING_VIEWER}")
+      mount_container_viewer "$INPUT_ROLLING_VIEWER" rw
     fi
     if [[ -n "$clean_results_dir" && "$clean_results_dir" != "$output_dir" ]]; then
       if [[ "${INPUT_REBUILD_INDEX:-}" == "true" ]]; then
@@ -356,6 +373,8 @@ case "$mode" in
     else
       docker_cmd='status=0; bash /action/run.sh pull && bash /action/run.sh assemble || status=$?; if [ -e "$INPUT_OUTPUT" ] || [ -L "$INPUT_OUTPUT" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_OUTPUT"; fi; if [ -e "$DEFAULT_RESULTS_DIR" ] || [ -L "$DEFAULT_RESULTS_DIR" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$DEFAULT_RESULTS_DIR"; fi; exit "$status"'
     fi
+    ownership_cmd='if [ -n "$INPUT_ROLLING_VIEWER" ] && [ -d "$INPUT_ROLLING_VIEWER" ] && [ ! -L "$INPUT_ROLLING_VIEWER" ]; then chown -hR -- "$HOST_UID:$HOST_GID" "$INPUT_ROLLING_VIEWER"; fi; if [ -n "$INPUT_VIEWER_DIR" ] || [ -n "$INPUT_VERSIONED_WORKFLOW" ]; then site_output="$INPUT_OUTPUT"; while [ "$site_output" != / ] && [ "${site_output%/}" != "$site_output" ]; do site_output="${site_output%/}"; done; site_error="$(dirname -- "$site_output")/404.html"; if [ "$(basename -- "$site_output")" = reports ] && [ -f "$site_error" ] && [ ! -L "$site_error" ] && grep -q "livingproof-versioned-reports-404:begin" "$site_error"; then chown -h -- "$HOST_UID:$HOST_GID" "$site_error"; fi; fi; '
+    docker_cmd="${docker_cmd%exit \"\$status\"}${ownership_cmd}exit \"\$status\""
     docker "${docker_args[@]}" "$resolved_image" -c "$docker_cmd"
     ;;
   *)
