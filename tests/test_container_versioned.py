@@ -183,3 +183,22 @@ def test_container_leaves_unrelated_not_found_page_unchanged_on_failure(tmp_path
     assert result.returncode == 7
     assert not affected(changes, site / "404.html")
     assert not affected(changes, viewer)
+
+
+def test_container_preserve_previous_restores_output_and_not_found_ownership(tmp_path, container):
+    site = tmp_path / "site"
+    site.mkdir()
+    output = site / "reports"
+    result, mounts, changes = container(
+        {
+            "INPUT_PRESERVE_PREVIOUS": "true",
+            "INPUT_PREVIOUS_SITE": "https://example.com/project/",
+            "INPUT_KEEP_VERSIONS": "5",
+            "INPUT_PROTECT_VERSIONS": "1.0.0",
+            "INPUT_OUTPUT": str(output),
+        }
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{site}:{site}" in mounts
+    assert affected(changes, output / "index.html")
+    assert affected(changes, site / "404.html")

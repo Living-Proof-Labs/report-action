@@ -129,6 +129,7 @@ def test_version_inputs_reach_every_execution_mode():
             "report-version",
             "keep-versions",
             "previous-site",
+            "preserve-previous",
             "viewer-dir",
             "versioned-workflow",
             "rolling-viewer",
@@ -441,3 +442,112 @@ def test_action_trial_data_compression_is_opt_in(tmp_path, published, enabled):
     )
     assert bad.returncode != 0
     assert "compress-trial-data must be true or false" in bad.stderr
+
+
+def test_preserve_previous_forwards_inputs_and_rejects_conflicts(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "capture.jsonl"
+    for name in ("livingproof", "docker"):
+        executable = bin_dir / name
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(capture)!r}, 'a') as output:\n"
+            f"    output.write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+    action = Action.__new__(Action)
+    action.root = tmp_path
+    action.bin = bin_dir
+    inputs = {
+        "preserve-previous": "true",
+        "previous-site": "https://example.com/project/",
+        "keep-versions": "5",
+        "protect-versions": "1.0.0, 1.1.0",
+        "max-site-size-mb": "900",
+        "output": str(tmp_path / "site" / "reports"),
+        "image": "example/image",
+    }
+    for mode in ("pull", "assemble", "container"):
+        result = action.run(mode, inputs)
+        assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in capture.read_text().splitlines()]
+    assert calls[0] == [
+        "livingproof",
+        "report",
+        "versioned",
+        "--preserve-previous",
+        "--output",
+        inputs["output"],
+        "--keep",
+        "5",
+        "--previous-site",
+        "https://example.com/project/",
+        "--protect",
+        "1.0.0",
+        "--protect",
+        "1.1.0",
+        "--max-site-size-mb",
+        "900",
+    ]
+    assert "INPUT_PRESERVE_PREVIOUS=true" in calls[1]
+    assert len(calls) == 2
+
+    bad_bool = action.run("pull", {**inputs, "preserve-previous": "yes"})
+    assert bad_bool.returncode != 0
+    assert "preserve-previous must be true or false" in bad_bool.stderr
+
+    missing_site = action.run("pull", {**inputs, "previous-site": ""})
+    assert missing_site.returncode != 0
+    assert "preserve-previous requires previous-site" in missing_site.stderr
+
+    for conflict in (
+        {"target": "owner/repo"},
+        {"results-dir": str(tmp_path)},
+        {"viewer-dir": str(tmp_path)},
+        {"versioned-workflow": "owner/repo:verify.yml"},
+        {"rolling-viewer": str(tmp_path)},
+        {"report-version": "1.0.0"},
+        {"workflow": "verify.yml"},
+        {"prefix": "p-"},
+        {"limit": "1"},
+        {"rebuild-index": "true"},
+        {"include-workflow-dispatch": "true"},
+        {"compress-evidence": "true"},
+        {"compress-trial-data": "true"},
+    ):
+        bad = action.run("pull", {**inputs, **conflict})
+        assert bad.returncode != 0, conflict
+        assert "cannot be combined" in bad.stderr
+
+
+def test_preserve_previous_end_to_end(tmp_path, published):
+    requires_versioned()
+    if "--preserve-previous" not in {
+        option for parameter in report.commands["versioned"].params for option in parameter.opts
+    }:
+        pytest.skip("requires a livingproof-reporter release with --preserve-previous")
+    web, url = published
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    site0 = tmp_path / "site-0"
+    action.publish(
+        {"results-dir": str(results), "report-version": "1.0.0", "output": str(site0)},
+        web,
+    )
+    deploy(site0, web)
+    preview_site = tmp_path / "preview"
+    preview_site.mkdir()
+    action.publish(
+        {
+            "preserve-previous": "true",
+            "previous-site": url,
+            "output": str(preview_site / "reports"),
+            "upload-artifact": "false",
+        },
+        web,
+    )
+    assert files(preview_site / "reports/1.0.0") == files(site0 / "reports/1.0.0")
+    assert (preview_site / "404.html").is_file()

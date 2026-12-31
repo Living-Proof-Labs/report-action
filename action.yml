@@ -120,10 +120,18 @@ inputs:
   previous-site:
     description: >-
       URL of the previously published site root, containing reports/.
-      Used with report-version to carry earlier versions forward without
-      rerunning verification.
+      Used with report-version or preserve-previous to carry earlier versions
+      forward without rerunning verification.
     required: false
     default: ""
+  preserve-previous:
+    description: >-
+      When 'true', carry forward previously published versioned reports from
+      previous-site without publishing a new version. Requires previous-site and
+      cannot be combined with other source, version, workflow, or compression
+      inputs.
+    required: false
+    default: "false"
   viewer-dir:
     description: >-
       Optional existing assembled viewer to publish as a versioned report.
@@ -200,6 +208,7 @@ runs:
         INPUT_REPORT_VERSION: ${{ inputs.report-version }}
         INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
         INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_PRESERVE_PREVIOUS: ${{ inputs.preserve-previous }}
         INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
@@ -232,6 +241,7 @@ runs:
         INPUT_REPORT_VERSION: ${{ inputs.report-version }}
         INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
         INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_PRESERVE_PREVIOUS: ${{ inputs.preserve-previous }}
         INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
@@ -252,6 +262,7 @@ runs:
         INPUT_REPORT_VERSION: ${{ inputs.report-version }}
         INPUT_KEEP_VERSIONS: ${{ inputs.keep-versions }}
         INPUT_PREVIOUS_SITE: ${{ inputs.previous-site }}
+        INPUT_PRESERVE_PREVIOUS: ${{ inputs.preserve-previous }}
         INPUT_VIEWER_DIR: ${{ inputs.viewer-dir }}
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
