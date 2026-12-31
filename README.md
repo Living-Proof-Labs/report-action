@@ -101,11 +101,11 @@ In these two modes, `output` is the versioned reports directory itself, such as
 `artifacts/manual/html/reports`.
 
 Use `protect-versions` to list versions that must never be pruned, separated
-by newlines or commas. The action passes each one as a repeated T--protectT.
+by newlines or commas. The action passes each one as a repeated `--protect`.
 Protected versions do not count toward `keep-versions`. Pass the complete list
 on every publication.
 
-`max-site-size-mb` is passed to T--max-site-size-mbT. When empty, the reporter
+`max-site-size-mb` is passed to `--max-site-size-mb`. When empty, the reporter
 uses its default of **950** MB. If the assembled site, including protected
 versions and the rest of the site, exceeds this limit, the action fails and the
 calling workflow must not deploy. Earlier versions are carried forward from the
@@ -113,6 +113,15 @@ previously published site; GitHub workflow artifacts expire and are not a
 permanent way to recover them.
 
 Set `compress-evidence: 'true'` to compress large JSON evidence for the browser.
+
+Set `compress-trial-data: 'true'` (default `false`) to enable compression and
+also gzip trial-data JSON larger than 1,000,000 bytes. This applies to the new
+version and to the rolling viewer in the same way as `compress-evidence`.
+`run.json`, results, summaries, and directly linked files stay uncompressed.
+The viewer's `evidence-manifest.json` maps each compressed file to its stored
+URL-relative path, encoding, content type, and the SHA-256 and size of both
+stored and decoded bytes. The default leaves trial data uncompressed.
+
 Set `upload-artifact: 'false'` when the calling workflow deploys the output
 itself and does not need a separate artifact.
 

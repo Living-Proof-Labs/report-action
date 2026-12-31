@@ -150,6 +150,13 @@ inputs:
       Also compresses the rolling viewer in normal mode or rolling-viewer.
     required: false
     default: "false"
+  compress-trial-data:
+    description: >-
+      When 'true', also store large trial-data JSON as gzip and list it in
+      evidence-manifest.json. Enables compression of the same viewers as
+      compress-evidence. By default trial data remains uncompressed.
+    required: false
+    default: "false"
   protect-versions:
     description: >-
       Optional newline- or comma-separated list of report versions that are
@@ -197,6 +204,7 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_COMPRESS_TRIAL_DATA: ${{ inputs.compress-trial-data }}
         INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
         INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
         INPUT_OUTPUT: ${{ inputs.output }}
@@ -228,6 +236,7 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_COMPRESS_TRIAL_DATA: ${{ inputs.compress-trial-data }}
         INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
         INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
       run: bash "${{ github.action_path }}/run.sh" pull
@@ -247,6 +256,7 @@ runs:
         INPUT_VERSIONED_WORKFLOW: ${{ inputs.versioned-workflow }}
         INPUT_ROLLING_VIEWER: ${{ inputs.rolling-viewer }}
         INPUT_COMPRESS_EVIDENCE: ${{ inputs.compress-evidence }}
+        INPUT_COMPRESS_TRIAL_DATA: ${{ inputs.compress-trial-data }}
         INPUT_PROTECT_VERSIONS: ${{ inputs.protect-versions }}
         INPUT_MAX_SITE_SIZE_MB: ${{ inputs.max-site-size-mb }}
       run: bash "${{ github.action_path }}/run.sh" assemble

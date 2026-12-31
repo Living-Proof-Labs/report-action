@@ -72,6 +72,13 @@ validate_inputs() {
       exit 1
       ;;
   esac
+  case "${INPUT_COMPRESS_TRIAL_DATA:-}" in
+    ""|true|false) ;;
+    *)
+      printf 'compress-trial-data must be true or false: %s\n' "$INPUT_COMPRESS_TRIAL_DATA" >&2
+      exit 1
+      ;;
+  esac
   if [[ -n "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
     if [[ -n "${INPUT_TARGET:-}" || -n "${INPUT_RESULTS_DIR:-}" || -n "${INPUT_VIEWER_DIR:-}" || -n "${INPUT_REPORT_VERSION:-}" ]]; then
       printf 'versioned-workflow cannot be combined with target, results-dir, viewer-dir or report-version\n' >&2
@@ -247,7 +254,10 @@ case "$mode" in
       if [[ -n "${INPUT_MAX_SITE_SIZE_MB:-}" ]]; then
         versioned_args+=(--max-site-size-mb "$INPUT_MAX_SITE_SIZE_MB")
       fi
-      if [[ "${INPUT_COMPRESS_EVIDENCE:-}" == "true" ]]; then
+      if [[ "${INPUT_COMPRESS_EVIDENCE:-}" == "true" || "${INPUT_COMPRESS_TRIAL_DATA:-}" == "true" ]]; then
+        if [[ "${INPUT_COMPRESS_TRIAL_DATA:-}" == "true" ]]; then
+          versioned_args+=(--compress-trial-data)
+        fi
         versioned_args+=(--compress)
         if [[ -z "${INPUT_VIEWER_DIR:-}" && -z "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
           versioned_args+=(--compress-rolling "$INPUT_OUTPUT")
@@ -304,6 +314,7 @@ case "$mode" in
       -e "INPUT_VERSIONED_WORKFLOW=${INPUT_VERSIONED_WORKFLOW:-}"
       -e "INPUT_ROLLING_VIEWER=${INPUT_ROLLING_VIEWER:-}"
       -e "INPUT_COMPRESS_EVIDENCE=${INPUT_COMPRESS_EVIDENCE:-}"
+      -e "INPUT_COMPRESS_TRIAL_DATA=${INPUT_COMPRESS_TRIAL_DATA:-}"
       -e "INPUT_PROTECT_VERSIONS=${INPUT_PROTECT_VERSIONS:-}"
       -e "INPUT_MAX_SITE_SIZE_MB=${INPUT_MAX_SITE_SIZE_MB:-}"
       -e "DEFAULT_RESULTS_DIR=${results_dir}"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import gzip
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from hashlib import sha256
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -131,6 +133,7 @@ def test_version_inputs_reach_every_execution_mode():
             "versioned-workflow",
             "rolling-viewer",
             "compress-evidence",
+            "compress-trial-data",
             "protect-versions",
             "max-site-size-mb",
         ):
@@ -371,3 +374,70 @@ def test_container_forwards_protection_and_size_limit(tmp_path):
     calls = json.loads(capture.read_text())
     assert "INPUT_PROTECT_VERSIONS=1.0.0,1.1.0" in calls
     assert "INPUT_MAX_SITE_SIZE_MB=900" in calls
+
+
+@pytest.mark.parametrize("enabled", [None, "false", "true"])
+def test_action_trial_data_compression_is_opt_in(tmp_path, published, enabled):
+    requires_versioned()
+    if enabled == "true" and "--compress-trial-data" not in {
+        option for parameter in report.commands["versioned"].params for option in parameter.opts
+    }:
+        pytest.skip("requires a livingproof-reporter release with --compress-trial-data")
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    run_id = livingproof_results.run_ids(results)[0]
+    run = results / "runs" / run_id
+    name = "evidence-manifest/trials/example/trial.json"
+    relative = f"runs/{run_id}/{name}"
+    data = json.dumps({"observations": "a" * 1_000_100}).encode()
+    (results / relative).parent.mkdir(parents=True, exist_ok=True)
+    (results / relative).write_bytes(data)
+    manifest_path = run / "run.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["artifacts"].append(
+        {
+            "path": name,
+            "sha256": sha256(data).hexdigest(),
+            "media_type": "application/json",
+            "size_bytes": len(data),
+            "title": "Trial data",
+            "description": "Recorded trial data.",
+            "role": "file",
+            "producer": "verifier",
+        }
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    livingproof_results.rebuild_index(results)
+
+    site = tmp_path / "site"
+    inputs = {
+        "results-dir": str(results),
+        "report-version": "1.0.0",
+        "output": str(site),
+    }
+    if enabled is None:
+        inputs["compress-evidence"] = "true"
+    else:
+        inputs["compress-trial-data"] = enabled
+    action = Action(tmp_path)
+    action.publish(inputs, published[0])
+    assert ACTION["inputs"]["compress-trial-data"]["default"] == "false"
+    for viewer in (site / "reports/1.0.0", site):
+        if enabled == "true":
+            assert not (viewer / relative).exists()
+            entry = json.loads((viewer / "evidence-manifest.json").read_text())["files"][relative]
+            assert entry["path"] == relative
+            stored = (viewer / entry["stored"]).read_bytes()
+            assert sha256(stored).hexdigest() == entry["stored_sha256"]
+            decoded = gzip.decompress(stored)
+            assert decoded == data
+            assert sha256(decoded).hexdigest() == entry["sha256"]
+        else:
+            assert (viewer / relative).read_bytes() == data
+            assert not (viewer / (relative + ".report-gz")).exists()
+
+    bad = action.run(
+        "pull",
+        {**inputs, "output": str(tmp_path / "bad"), "compress-trial-data": "yes"},
+    )
+    assert bad.returncode != 0
+    assert "compress-trial-data must be true or false" in bad.stderr
