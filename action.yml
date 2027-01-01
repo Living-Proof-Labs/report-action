@@ -151,8 +151,10 @@ inputs:
     default: ""
   rolling-viewer:
     description: >-
-      Optional existing rolling viewer for versioned-workflow. Its cached results
-      and evaluator views are reused, and its index.json remains unchanged.
+      Optional existing rolling viewer for versioned-workflow, or to compress
+      alongside viewer-dir when compress-evidence or compress-trial-data is true.
+      Its cached results and evaluator views are reused in workflow mode, and its
+      index.json remains unchanged.
     required: false
     default: ""
   compress-evidence:

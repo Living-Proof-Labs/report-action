@@ -108,10 +108,6 @@ validate_inputs() {
     fi
     return 0
   fi
-  if [[ -n "${INPUT_ROLLING_VIEWER:-}" ]]; then
-    printf 'rolling-viewer requires versioned-workflow\n' >&2
-    exit 1
-  fi
   if [[ -n "${INPUT_VIEWER_DIR:-}" ]]; then
     if [[ -n "${INPUT_TARGET:-}" || -n "${INPUT_RESULTS_DIR:-}" ]]; then
       printf 'provide viewer-dir, target or results-dir, not more than one\n' >&2
@@ -121,7 +117,15 @@ validate_inputs() {
       printf 'viewer-dir requires report-version\n' >&2
       exit 1
     fi
+    if [[ -n "${INPUT_ROLLING_VIEWER:-}" && "${INPUT_COMPRESS_EVIDENCE:-}" != "true" && "${INPUT_COMPRESS_TRIAL_DATA:-}" != "true" ]]; then
+      printf 'rolling-viewer with viewer-dir requires compress-evidence or compress-trial-data\n' >&2
+      exit 1
+    fi
     return 0
+  fi
+  if [[ -n "${INPUT_ROLLING_VIEWER:-}" ]]; then
+    printf 'rolling-viewer requires versioned-workflow or viewer-dir\n' >&2
+    exit 1
   fi
   local target="${INPUT_TARGET:-}"
   local local_dir="${INPUT_RESULTS_DIR:-}"
@@ -281,6 +285,8 @@ case "$mode" in
         versioned_args+=(--compress)
         if [[ -z "${INPUT_VIEWER_DIR:-}" && -z "${INPUT_VERSIONED_WORKFLOW:-}" ]]; then
           versioned_args+=(--compress-rolling "$INPUT_OUTPUT")
+        elif [[ -n "${INPUT_VIEWER_DIR:-}" && -n "${INPUT_ROLLING_VIEWER:-}" ]]; then
+          versioned_args+=(--compress-rolling "$INPUT_ROLLING_VIEWER")
         fi
       fi
       livingproof "${versioned_args[@]}"
