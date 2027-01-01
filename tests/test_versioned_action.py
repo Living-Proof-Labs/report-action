@@ -551,3 +551,118 @@ def test_preserve_previous_end_to_end(tmp_path, published):
     )
     assert files(preview_site / "reports/1.0.0") == files(site0 / "reports/1.0.0")
     assert (preview_site / "404.html").is_file()
+
+
+def test_viewer_dir_mode_compresses_rolling_viewer(tmp_path, published):
+    requires_versioned()
+    from livingproof_reporter.assemble import assemble
+
+    web, url = published
+    action = Action(tmp_path)
+    results = Path(livingproof_results.copy_golden(tmp_path / "results"))
+    site = tmp_path / "site"
+    rolling = site / "docs" / "reports"
+    assemble(results, rolling)
+    run_dir = next((rolling / "runs").iterdir())
+    large_json = run_dir / "large-evidence.json"
+    large_json.write_text(json.dumps({"values": ["observation"] * 100000}), encoding="utf-8")
+    rolling_index_before = (rolling / "index.json").read_bytes()
+
+    viewer = tmp_path / "preview-viewer"
+    assemble(results, viewer)
+
+    inputs = {
+        "viewer-dir": str(viewer),
+        "report-version": "1.0.0",
+        "rolling-viewer": str(rolling),
+        "compress-trial-data": "true",
+        "previous-site": url,
+        "output": str(site / "reports"),
+        "upload-artifact": "false",
+    }
+    action.publish(inputs, web)
+    assert (site / "reports/1.0.0/index.json").is_file()
+    assert (rolling / "evidence-manifest.json").is_file()
+    assert not large_json.exists()
+    assert large_json.with_name(large_json.name + ".report-gz").is_file()
+    assert (rolling / "index.json").read_bytes() == rolling_index_before
+
+    bad_no_compress = action.run(
+        "pull",
+        {
+            "viewer-dir": str(viewer),
+            "report-version": "1.0.0",
+            "rolling-viewer": str(rolling),
+            "output": str(site / "reports"),
+        },
+    )
+    assert bad_no_compress.returncode != 0
+    assert "requires compress-evidence or compress-trial-data" in bad_no_compress.stderr
+
+    bad_mode = action.run(
+        "pull",
+        {
+            "results-dir": str(results),
+            "report-version": "1.0.0",
+            "rolling-viewer": str(rolling),
+            "compress-evidence": "true",
+            "output": str(site),
+        },
+    )
+    assert bad_mode.returncode != 0
+    assert "requires versioned-workflow or viewer-dir" in bad_mode.stderr
+
+
+def test_viewer_dir_rolling_viewer_forwards_in_host_and_container(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "capture.jsonl"
+    for name in ("livingproof", "docker"):
+        executable = bin_dir / name
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            f"with open({str(capture)!r}, 'a') as output:\n"
+            f"    output.write(json.dumps([{name!r}, *sys.argv[1:]]) + '\\n')\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+    viewer = tmp_path / "viewer"
+    viewer.mkdir()
+    rolling = tmp_path / "site" / "docs" / "reports"
+    rolling.mkdir(parents=True)
+    action = Action.__new__(Action)
+    action.root = tmp_path
+    action.bin = bin_dir
+    inputs = {
+        "viewer-dir": str(viewer),
+        "report-version": "1.0.0",
+        "rolling-viewer": str(rolling),
+        "compress-trial-data": "true",
+        "output": str(tmp_path / "site" / "reports"),
+        "image": "example/image",
+    }
+    for mode in ("pull", "assemble", "container"):
+        result = action.run(mode, inputs)
+        assert result.returncode == 0, result.stdout + result.stderr
+    calls = [json.loads(line) for line in capture.read_text().splitlines()]
+    assert calls[0] == [
+        "livingproof",
+        "report",
+        "versioned",
+        "--version",
+        "1.0.0",
+        "--viewer-dir",
+        str(viewer),
+        "--output",
+        inputs["output"],
+        "--compress-trial-data",
+        "--compress",
+        "--compress-rolling",
+        str(rolling),
+    ]
+    container = calls[1]
+    assert container[0] == "docker"
+    assert f"INPUT_ROLLING_VIEWER={rolling}" in container
+    assert f"{rolling}:{rolling}" in container
+    assert len(calls) == 2
